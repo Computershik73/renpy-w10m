@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 03:38:44 +0400
+Subject: [PATCH 1/2] 0001-ff_seek_frame_binary-uninitialised
+
+---
+ libavformat/utils.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libavformat/utils.c b/libavformat/utils.c
+index ba8aaebfb779aadd01df2a16da3c9e106216b0ad..d3f76f528a73d7525020fdd3cb5df5219ddb9398 100644
+--- a/libavformat/utils.c
++++ b/libavformat/utils.c
+@@ -2178,7 +2178,7 @@ int ff_seek_frame_binary(AVFormatContext *s, int stream_index,
+                          int64_t target_ts, int flags)
+ {
+     const AVInputFormat *avif = s->iformat;
+-    int64_t av_uninit(pos_min), av_uninit(pos_max), pos, pos_limit;
++    int64_t pos_min = 0, pos_max = 0, pos, pos_limit;
+     int64_t ts_min, ts_max, ts;
+     int index;
+     int64_t ret;

@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 03:05:31 +0400
+Subject: [PATCH 3/4] Headers: code compiled for the app partition sees a Win32
+ SDL
+
+On Windows 10 Mobile SDL is built as a Win32 platform with w10m back ends
+(renpy-w10m's sdl3-w10m), and the application around it -- compiled for
+WINAPI_FAMILY_APP -- includes the same headers. They refused it with
+"Windows RT/UWP is no longer supported".
+---
+ include/SDL3/SDL_platform_defines.h | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/include/SDL3/SDL_platform_defines.h b/include/SDL3/SDL_platform_defines.h
+index 79631491de2f3977b41916d8c278942815b090ba..50adbb95d33252c12ed60d442331c8c2d2ddb34f 100644
+--- a/include/SDL3/SDL_platform_defines.h
++++ b/include/SDL3/SDL_platform_defines.h
+@@ -373,7 +373,10 @@
+ #endif
+ 
+ #if WINAPI_FAMILY_WINRT
+-#error Windows RT/UWP is no longer supported in SDL
++/* Windows 10 Mobile (renpy-w10m): SDL itself is built as a Win32 platform
++   with its own w10m back ends, and code compiled for the app partition --
++   the application around it -- sees the same platform. */
++#define SDL_PLATFORM_WIN32 1
+ 
+ #elif defined(_GAMING_DESKTOP) /* GDK project configuration always defines _GAMING_XXX */
+ 

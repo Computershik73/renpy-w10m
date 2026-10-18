@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 04:10:10 +0400
+Subject: [PATCH 1/4] Windows 10 Mobile (UWP): a platform of its own
+
+renpy.uwp, detected from RENPY_PLATFORM=uwp-*, which the renpy-w10m shell
+sets: Windows underneath, but none of the desktop's APIs, a read-only
+install directory and a phone in hand. It counts as mobile.
+
+- Screen variants small, phone, touch, uwp, mobile.
+- One renderer, gles2: ANGLE on Direct3D 11 is the only GL there is. The
+  window is the screen, always fullscreen, redrawn at most once a second
+  when idle, as on Android and iOS.
+- Saves under LocalState/saves/<game>, log and error files in LocalState,
+  MultiPersistent beside the saves, the alternate base in LocalState/base.
+- Suspension waits until the game has saved (_renpy_w10m.finish_suspend).
+- URLs open with the phone's handler (_renpy_w10m.open_url); no ctypes
+  for coloured tracebacks, no SAPI for text to speech.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy.py                         | 10 ++++++++++
+ renpy/__init__.py                | 11 +++++++++--
+ renpy/bootstrap.py               |  3 +++
+ renpy/display/core.py            | 15 +++++++++++----
+ renpy/display/tts.py             |  4 ++++
+ renpy/error.py                   |  2 +-
+ renpy/exports/platformexports.py |  7 +++++++
+ renpy/gl2/gl2draw.pyx            | 12 +++++++++---
+ renpy/main.py                    |  8 ++++++++
+ renpy/persistent.py              |  2 +-
+ 10 files changed, 63 insertions(+), 11 deletions(-)
+
+diff --git a/renpy.py b/renpy.py
+index e1aed205d..a7b8ba28e 100644
+--- a/renpy.py
++++ b/renpy.py
+@@ -164,6 +164,13 @@ def path_to_saves(gamedir, save_directory=None):  # type: (str, str|None) -> str
+         print("Saving to", rv)
+         return rv
+ 
++    if renpy.uwp:
++        # The install directory is read-only; LocalState is the app's own.
++        name = save_directory or os.path.basename(os.path.abspath(renpy.config.basedir))
++        rv = os.path.join(os.environ["RENPY_W10M_LOCAL"], "saves", name)
++        print("Saving to", rv)
++        return rv
++
+     # No save directory given.
+     if not save_directory:
+         return os.path.join(gamedir, "saves")
+@@ -226,6 +233,9 @@ def path_to_logdir(basedir):
+     if renpy.android:
+         return os.environ["ANDROID_PUBLIC"]
+ 
++    if renpy.uwp:
++        return os.environ["RENPY_W10M_LOCAL"]
++
+     return basedir
+ 
+ 
+diff --git a/renpy/__init__.py b/renpy/__init__.py
+index efd14a127..9bc8e1b4b 100644
+--- a/renpy/__init__.py
++++ b/renpy/__init__.py
+@@ -140,10 +140,17 @@ android: bool = False
+ ios: bool = False
+ emscripten: bool = False
+ 
++# Windows 10 Mobile, and UWP app containers like it: Windows underneath, but
++# none of the desktop's APIs (no USER32 windows, no processes, no registry
++# but the app's own), a read-only install directory, and a phone in hand.
++uwp: bool = False
++
+ # Should we enable experimental features and debugging?
+ experimental = "RENPY_EXPERIMENTAL" in os.environ
+ 
+-if platform.win32_ver()[0]:
++if os.environ.get("RENPY_PLATFORM", "").startswith("uwp"):
++    uwp = True
++elif platform.win32_ver()[0]:
+     windows = True
+ elif os.environ.get("RENPY_PLATFORM", "").startswith("ios"):
+     ios = True
+@@ -159,7 +166,7 @@ else:
+ arch: str = os.environ.get("RENPY_PLATFORM", "unknown-unknown-unknown").rpartition("-")[2]
+ 
+ # A flag that's true if we're on a smartphone or tablet-like platform.
+-mobile: bool = android or ios or emscripten
++mobile: bool = android or ios or emscripten or uwp
+ 
+ # A flag that's set to true if the game directory is bundled inside a mac app.
+ macapp: bool = False
+diff --git a/renpy/bootstrap.py b/renpy/bootstrap.py
+index a99cf3da9..6585fe1f4 100644
+--- a/renpy/bootstrap.py
++++ b/renpy/bootstrap.py
+@@ -114,6 +114,9 @@ def get_alternate_base(basedir, always=False):
+     if renpy.android:
+         altbase = os.path.join(os.environ["ANDROID_PRIVATE"], "base")
+ 
++    elif renpy.uwp:
++        altbase = os.path.join(os.environ["RENPY_W10M_LOCAL"], "base")
++
+     elif renpy.ios:
+         from pyobjus import autoclass  # type: ignore
+         from pyobjus.objc_py_types import enum  # type: ignore
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index b6a71e233..d3e612141 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -1107,7 +1107,7 @@ class Interface:
+ 
+         renpy.config.renderer = renderer
+ 
+-        if renpy.android or renpy.ios or renpy.emscripten:
++        if renpy.android or renpy.ios or renpy.emscripten or renpy.uwp:
+             renderers = ["gles2"]
+         elif renpy.windows:
+             renderers = ["gl2", "angle2", "gles2"]
+@@ -1122,7 +1122,7 @@ class Interface:
+             renderer = "auto"
+ 
+         # Software renderer is the last hope for PC .
+-        if not (renpy.android or renpy.ios or renpy.emscripten):
++        if not (renpy.android or renpy.ios or renpy.emscripten or renpy.uwp):
+             renderers = renderers + ["sw"]
+ 
+         if renderer in renderers:
+@@ -1180,7 +1180,7 @@ class Interface:
+         if renpy.display.draw is None:
+             return
+ 
+-        if keep_const_size and not (renpy.android or renpy.ios):
++        if keep_const_size and not (renpy.android or renpy.ios or renpy.uwp):
+             renpy.display.im.cache.clear_variable_size()
+         else:
+             renpy.display.im.cache.clear()
+@@ -1274,7 +1274,7 @@ class Interface:
+ 
+             # These platforms have only the one renderer, so the most likely
+             # reason it failed is that the device can't provide the context.
+-            if renpy.android or renpy.ios or renpy.emscripten:
++            if renpy.android or renpy.ios or renpy.emscripten or renpy.uwp:
+                 raise Exception(
+                     "Could not set video mode. Ren'Py requires OpenGL ES 3.0, which this device may not support."
+                 )
+@@ -2009,6 +2009,13 @@ class Interface:
+             # Tell Android to end the onStop method.
+             android.activity.finishOnStop()
+ 
++        if renpy.uwp:
++            # The phone suspends the app once this says it is ready (or after a
++            # few seconds regardless): until then, the suspension waits.
++            import _renpy_w10m  # type: ignore
++
++            _renpy_w10m.finish_suspend()
++
+         print("Entered background. --------------------------------------------")
+ 
+         while True:
+diff --git a/renpy/display/tts.py b/renpy/display/tts.py
+index bde04a32d..ec38389f3 100644
+--- a/renpy/display/tts.py
++++ b/renpy/display/tts.py
+@@ -1133,6 +1133,10 @@ def init():
+             elif getattr(renpy, "linux", False):
+                 platform_tts = LinuxTTS()
+ 
++            elif getattr(renpy, "uwp", False):
++                # No SAPI and no ctypes in the app container.
++                platform_tts = None
++
+             elif getattr(renpy, "windows", False) or sys.platform.startswith("win"):
+                 platform_tts = WindowsTTS()
+ 
+diff --git a/renpy/error.py b/renpy/error.py
+index abc03184b..af76cea34 100644
+--- a/renpy/error.py
++++ b/renpy/error.py
+@@ -399,7 +399,7 @@ def MaybeColoredExceptionPrintContext(
+         return NonColoredExceptionPrintContext(file, **kwargs)
+ 
+     # TODO: nt._supports_virtual_terminal was added only in Python 3.13 to check for that.
+-    if sys.platform == "win32":
++    if sys.platform == "win32" and not renpy.uwp:
+         import ctypes
+         import ctypes.wintypes
+ 
+diff --git a/renpy/exports/platformexports.py b/renpy/exports/platformexports.py
+index bcd7668f1..850b8c2fc 100644
+--- a/renpy/exports/platformexports.py
++++ b/renpy/exports/platformexports.py
+@@ -309,6 +309,13 @@ def open_url(url):
+     if not renpy.mobile:
+         renpy.game.preferences.fullscreen = False
+ 
++    if renpy.uwp:
++        # No browser to start as a process; the phone's handler for the URI.
++        import _renpy_w10m  # type: ignore
++
++        _renpy_w10m.open_url(url)
++        return
++
+     try:
+         import webbrowser
+ 
+diff --git a/renpy/gl2/gl2draw.pyx b/renpy/gl2/gl2draw.pyx
+index 0562f7036..779ef57d6 100644
+--- a/renpy/gl2/gl2draw.pyx
++++ b/renpy/gl2/gl2draw.pyx
+@@ -464,7 +464,7 @@ cdef class GL2Draw:
+ 
+         if test_window_size is not None:
+             fullscreen = False
+-        elif renpy.android or renpy.ios:
++        elif renpy.android or renpy.ios or renpy.uwp:
+             fullscreen = True
+         elif renpy.emscripten:
+             fullscreen = False
+@@ -504,6 +504,12 @@ cdef class GL2Draw:
+             pheight = 0
+             gles = True
+ 
++        elif renpy.uwp:
++            # The window is the phone's screen; ANGLE is the only GL there is.
++            pwidth = 0
++            pheight = 0
++            gles = True
++
+         elif renpy.ios:
+             window_flags |= pygame.WINDOW_HIGH_PIXEL_DENSITY | pygame.RESIZABLE
+             pwidth = 0
+@@ -652,7 +658,7 @@ cdef class GL2Draw:
+         # Do additional setup needed.
+         renpy.display.pgrender.set_rgba_masks()
+ 
+-        if renpy.android or renpy.ios:
++        if renpy.android or renpy.ios or renpy.uwp:
+             self.redraw_period = 1.0
+ 
+         elif renpy.emscripten:
+@@ -826,7 +832,7 @@ cdef class GL2Draw:
+ 
+         if renpy.emscripten:
+             fullscreen = False
+-        elif renpy.android or renpy.ios:
++        elif renpy.android or renpy.ios or renpy.uwp:
+             fullscreen = True
+ 
+         if renpy.game.preferences.physical_size:
+diff --git a/renpy/main.py b/renpy/main.py
+index bd0d6f797..e684f3b41 100644
+--- a/renpy/main.py
++++ b/renpy/main.py
+@@ -239,6 +239,14 @@ def choose_variants():
+             renpy.config.variants.insert(0, "phone")  # type: ignore
+             renpy.config.variants.insert(0, "small")  # type: ignore
+ 
++    elif renpy.uwp:
++        # Windows 10 Mobile runs on phones only.
++        renpy.config.variants.insert(0, "mobile")  # type: ignore
++        renpy.config.variants.insert(0, "uwp")  # type: ignore
++        renpy.config.variants.insert(0, "touch")  # type: ignore
++        renpy.config.variants.insert(0, "phone")  # type: ignore
++        renpy.config.variants.insert(0, "small")  # type: ignore
++
+     elif renpy.emscripten:
+         import emscripten  # type: ignore
+ 
+diff --git a/renpy/persistent.py b/renpy/persistent.py
+index f884e13e8..9349cd3a7 100644
+--- a/renpy/persistent.py
++++ b/renpy/persistent.py
+@@ -654,7 +654,7 @@ def MultiPersistent(name, save_on_quit=False):
+     if "RENPY_MULTIPERSISTENT" in os.environ:
+         files = [os.environ["RENPY_MULTIPERSISTENT"]]
+ 
+-    elif renpy.android or renpy.ios:
++    elif renpy.android or renpy.ios or renpy.uwp:
+         # Due to the security policy of mobile devices, we store MultiPersistent
+         # in the same place as common persistent.
+         # This is better than not working at all.

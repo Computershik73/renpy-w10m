@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 03:01:28 +0400
+Subject: [PATCH 1/4] Video: the Windows 10 Mobile driver in the bootstrap list
+
+The driver itself is renpy-w10m's sdl3-w10m/src/video/w10m: the view's
+CoreWindow, drawn with OpenGL ES through ANGLE for the Windows Store.
+---
+ src/video/SDL_sysvideo.h | 1 +
+ src/video/SDL_video.c    | 3 +++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/src/video/SDL_sysvideo.h b/src/video/SDL_sysvideo.h
+index 1fdc5bf527e681e19195f5b107ab99fe5a2b7832..1cd5c4f5b81f417b651b57429d3c53ce4e48969d 100644
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -523,6 +523,7 @@ typedef struct VideoBootStrap
+ 
+ // Not all of these are available in a given build. Use #ifdefs, etc.
+ extern VideoBootStrap PRIVATE_bootstrap;
++extern VideoBootStrap W10M_bootstrap;
+ extern VideoBootStrap COCOA_bootstrap;
+ extern VideoBootStrap X11_bootstrap;
+ extern VideoBootStrap WINDOWS_bootstrap;
+diff --git a/src/video/SDL_video.c b/src/video/SDL_video.c
+index f650f27b7bc3e984eaa0002d36d6864130ca6c3a..e930e955965764629e9212485b8cb84b2dbebf28 100644
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -89,6 +89,9 @@ static VideoBootStrap *bootstrap[] = {
+ #ifdef SDL_VIDEO_DRIVER_PRIVATE
+     &PRIVATE_bootstrap,
+ #endif
++#ifdef SDL_VIDEO_DRIVER_W10M
++    &W10M_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_COCOA
+     &COCOA_bootstrap,
+ #endif

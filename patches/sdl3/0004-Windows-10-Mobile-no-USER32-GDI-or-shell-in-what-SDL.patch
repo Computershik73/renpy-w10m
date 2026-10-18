@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 03:07:25 +0400
+Subject: [PATCH 4/4] Windows 10 Mobile: no USER32, GDI or shell in what SDL
+ keeps of Win32
+
+The helper window, window icons, dark mode for windows, the double-click
+time and splitting the command line all need USER32, GDI32 or SHELL32,
+none of which an app on the phone has. Asynchronous I/O is the generic
+kind: I/O rings arrived after the last Windows 10 Mobile.
+---
+ src/core/windows/SDL_windows.c | 20 ++++++++++++++++++--
+ src/events/SDL_mouse.c         |  2 +-
+ src/io/SDL_sysasyncio.h        |  2 +-
+ 3 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/src/core/windows/SDL_windows.c b/src/core/windows/SDL_windows.c
+index 562a3f3f77aaf01d224b4e20febac7c01b901be0..44db0bef677f20a2f57a9a38710c02db279e1d5b 100644
+--- a/src/core/windows/SDL_windows.c
++++ b/src/core/windows/SDL_windows.c
+@@ -96,6 +96,10 @@ static ATOM SDL_HelperWindowClass = 0;
+  */
+ bool SDL_HelperWindowCreate(void)
+ {
++#ifdef SDL_PLATFORM_W10M
++    // No USER32 windows on the phone, and nothing here that would need one.
++    return true;
++#else
+     HINSTANCE hInstance = GetModuleHandle(NULL);
+     WNDCLASS wce;
+ 
+@@ -129,6 +133,7 @@ bool SDL_HelperWindowCreate(void)
+     }
+ 
+     return true;
++#endif // SDL_PLATFORM_W10M
+ }
+ 
+ /*
+@@ -136,6 +141,9 @@ bool SDL_HelperWindowCreate(void)
+  */
+ void SDL_HelperWindowDestroy(void)
+ {
++#ifdef SDL_PLATFORM_W10M
++}
++#else
+     HINSTANCE hInstance = GetModuleHandle(NULL);
+ 
+     // Destroy the window.
+@@ -156,6 +164,7 @@ void SDL_HelperWindowDestroy(void)
+         SDL_HelperWindowClass = 0;
+     }
+ }
++#endif // SDL_PLATFORM_W10M
+ 
+ // Sets an error message based on an HRESULT
+ bool WIN_SetErrorFromHRESULT(const char *prefix, HRESULT hr)
+@@ -495,7 +504,7 @@ bool WIN_WindowRectValid(const RECT *rect)
+ 
+ void WIN_UpdateDarkModeForHWND(HWND hwnd)
+ {
+-#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
++#if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES) && !defined(SDL_PLATFORM_W10M)
+     if (!IsWindowsBuildVersionAtLeast(17763)) {
+         // Too old to support dark mode
+         return;
+@@ -549,7 +558,7 @@ void WIN_UpdateDarkModeForHWND(HWND hwnd)
+ 
+ HICON WIN_CreateIconFromSurface(SDL_Surface *surface)
+ {
+-#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
++#if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES) || defined(SDL_PLATFORM_W10M))
+     SDL_Surface *s = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ARGB8888);
+     if (!s) {
+         return NULL;
+@@ -672,6 +681,12 @@ const char *WIN_CheckDefaultArgcArgv(int *pargc, char ***pargv, void **pallocate
+         return NULL;  // just go with what was provided, no error message.
+     }
+ 
++#ifdef SDL_PLATFORM_W10M
++    // SDL_RunApp always passes an argv there; there is no command line to
++    // split (and no CommandLineToArgvW to split it with).
++    return proc_err_str;
++#else
++
+     // We need to be careful about how we allocate/free memory here. We can't use SDL_alloc()/SDL_free()
+     // because the application might have used SDL_SetMemoryFunctions() to change the allocator.
+     LPWSTR *argvw = NULL;
+@@ -723,6 +738,7 @@ const char *WIN_CheckDefaultArgcArgv(int *pargc, char ***pargv, void **pallocate
+     *pargv = argv;
+ 
+     return NULL;  // no error string.
++#endif // SDL_PLATFORM_W10M
+ }
+ 
+ #endif // defined(SDL_PLATFORM_WINDOWS)
+diff --git a/src/events/SDL_mouse.c b/src/events/SDL_mouse.c
+index 5dd25d713aef3657daa95e8b5961f1aaeb4e0032..95028835f2e3f949cb33ad8277dca57bff3494fe 100644
+--- a/src/events/SDL_mouse.c
++++ b/src/events/SDL_mouse.c
+@@ -53,7 +53,7 @@ static void SDLCALL SDL_MouseDoubleClickTimeChanged(void *userdata, const char *
+     if (hint && *hint) {
+         mouse->double_click_time = SDL_atoi(hint);
+     } else {
+-#if defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)
++#if (defined(SDL_PLATFORM_WIN32) || defined(SDL_PLATFORM_WINGDK)) && !defined(SDL_PLATFORM_W10M)
+         mouse->double_click_time = GetDoubleClickTime();
+ #else
+         mouse->double_click_time = 500;
+diff --git a/src/io/SDL_sysasyncio.h b/src/io/SDL_sysasyncio.h
+index b0ca21b91607fe1edb843c4ab0bb2c8c8c7f7b46..7fd0cc8a30fab9de5daa6e39e56160dd59aee8fe 100644
+--- a/src/io/SDL_sysasyncio.h
++++ b/src/io/SDL_sysasyncio.h
+@@ -24,7 +24,7 @@
+ #ifndef SDL_sysasyncio_h_
+ #define SDL_sysasyncio_h_
+ 
+-#if defined(SDL_PLATFORM_WINDOWS) && defined(NTDDI_WIN10_NI)
++#if defined(SDL_PLATFORM_WINDOWS) && defined(NTDDI_WIN10_NI) && !defined(SDL_PLATFORM_W10M)
+ #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_APP) && NTDDI_VERSION >= NTDDI_WIN10_NI
+ #define HAVE_IORINGAPI_H
+ #endif

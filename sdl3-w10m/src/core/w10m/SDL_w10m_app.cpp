@@ -1,0 +1,293 @@
+/*
+  Simple DirectMedia Layer, Windows 10 Mobile (renpy-w10m).
+
+  SDL_RunApp: the CoreApplication view the application's main function runs
+  inside, and the application lifecycle (suspend, resume, the back button).
+
+  This is the shape SDL 2's WinRT port had (SDL_winrtapp_direct3d.cpp), in
+  C++/WinRT instead of C++/CX: the main function is called from the view's
+  Run(), on the view's thread, and the CoreWindow's events are dispatched
+  on that same thread whenever SDL pumps events.
+*/
+
+#include "SDL_internal.h"
+
+#ifdef SDL_PLATFORM_W10M
+
+#include "SDL_w10m.h"
+
+// SDL's internal headers have no C++ linkage of their own.
+extern "C" {
+#include "../../events/SDL_events_c.h"
+#include "../../events/SDL_keyboard_c.h"
+#include "../../main/SDL_main_callbacks.h"
+#include "../../video/SDL_sysvideo.h"
+}
+
+#include <winrt/Windows.ApplicationModel.h>
+#include <winrt/Windows.ApplicationModel.Activation.h>
+#include <winrt/Windows.Foundation.Metadata.h>
+#include <winrt/Windows.Graphics.Display.h>
+#include <winrt/Windows.UI.Core.h>
+
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+using namespace winrt;
+using namespace winrt::Windows::ApplicationModel;
+using namespace winrt::Windows::ApplicationModel::Activation;
+using namespace winrt::Windows::ApplicationModel::Core;
+using namespace winrt::Windows::Foundation;
+using namespace winrt::Windows::UI::Core;
+
+namespace {
+
+SDL_main_func g_main = nullptr;
+int g_argc = 0;
+char **g_argv = nullptr;
+int g_exit_code = 0;
+
+CoreWindow g_window{ nullptr };
+SDL_Window *g_sdl_window = nullptr;
+bool g_main_returned = false;
+
+// Suspension. The phone suspends the app as soon as the Suspending handler
+// returns, unless it holds a deferral -- and the game, which has to save
+// first, only sees the background event after the handler has returned. So
+// the deferral is held until the application says it is ready
+// (SDL_W10M_FinishSuspend) or, at the latest, a little before the phone's
+// own deadline (about five seconds), when it would end the app instead.
+std::mutex g_suspend_lock;
+SuspendingDeferral g_deferral{ nullptr };
+uint64_t g_suspend_generation = 0;
+const DWORD SUSPEND_WATCHDOG_MS = 3500;
+
+void CompleteSuspend(const char *why)
+{
+    std::lock_guard<std::mutex> lock(g_suspend_lock);
+    if (g_deferral) {
+        g_deferral.Complete();
+        g_deferral = nullptr;
+        SDL_Log("w10m: suspension released (%s)", why);
+    }
+}
+
+// The back button, as a key: SDL_SCANCODE_AC_BACK, which is what SDL sends
+// for it on Android and what Ren'Py already answers there.
+void SendBack()
+{
+    SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_AC_BACK, true);
+    SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_AC_BACK, false);
+}
+
+struct View : implements<View, IFrameworkView>
+{
+    void Initialize(CoreApplicationView const &view)
+    {
+        view.Activated({ this, &View::OnActivated });
+
+        CoreApplication::Suspending([](IInspectable const &, SuspendingEventArgs const &args) {
+            SDL_Log("w10m: suspending");
+
+            uint64_t generation;
+            {
+                std::lock_guard<std::mutex> lock(g_suspend_lock);
+                if (g_deferral) {
+                    g_deferral.Complete();
+                }
+                g_deferral = args.SuspendingOperation().GetDeferral();
+                generation = ++g_suspend_generation;
+            }
+            std::thread([generation]() {
+                Sleep(SUSPEND_WATCHDOG_MS);
+                bool current;
+                {
+                    std::lock_guard<std::mutex> lock(g_suspend_lock);
+                    current = generation == g_suspend_generation;
+                }
+                if (current) {
+                    CompleteSuspend("watchdog");
+                }
+            }).detach();
+
+            SDL_OnApplicationWillEnterBackground();
+            SDL_OnApplicationDidEnterBackground();
+        });
+
+        CoreApplication::Resuming([](IInspectable const &, IInspectable const &) {
+            SDL_Log("w10m: resuming");
+            SDL_OnApplicationWillEnterForeground();
+            SDL_OnApplicationDidEnterForeground();
+        });
+    }
+
+    void SetWindow(CoreWindow const &window)
+    {
+        g_window = window;
+
+        try {
+            auto navigation = SystemNavigationManager::GetForCurrentView();
+            navigation.BackRequested([](IInspectable const &, BackRequestedEventArgs const &args) {
+                // Handled: the system would otherwise end the app. The game
+                // decides what back means, and quits by returning from main.
+                args.Handled(true);
+                SendBack();
+            });
+        } catch (hresult_error const &e) {
+            SDL_Log("w10m: no back button events: 0x%08x", (unsigned)e.code());
+        }
+
+        window.Closed([](CoreWindow const &, CoreWindowEventArgs const &) {
+            SDL_Log("w10m: window closed");
+            SDL_SendQuit();
+        });
+    }
+
+    void Load(hstring const &) {}
+
+    void Run()
+    {
+        // The window is activated now, not when its Activated event comes
+        // round: that event may not be queued yet, and the main function may
+        // not pump events for a long while (a game loading its scripts). A
+        // window that is not activated within some seconds of the launch has
+        // its app ended by the phone, with nothing in any log.
+        g_window.Activate();
+        g_window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+
+        g_exit_code = SDL_CallMainFunction(g_argc, g_argv, g_main);
+        g_main_returned = true;
+        SDL_Log("w10m: main returned %d", g_exit_code);
+    }
+
+    void Uninitialize() {}
+
+    void OnActivated(CoreApplicationView const &, IActivatedEventArgs const &)
+    {
+        CoreWindow::GetForCurrentThread().Activate();
+    }
+};
+
+struct ViewSource : implements<ViewSource, IFrameworkViewSource>
+{
+    IFrameworkView CreateView()
+    {
+        return make<View>();
+    }
+};
+
+} // namespace
+
+namespace w10m {
+
+CoreWindow &Window()
+{
+    return g_window;
+}
+
+bool HasWindow()
+{
+    return g_window != nullptr;
+}
+
+float RawPixelsPerViewPixel()
+{
+    try {
+        auto info = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
+        double raw = info.RawPixelsPerViewPixel();
+        if (raw > 0.0) {
+            return (float)raw;
+        }
+        return info.LogicalDpi() / 96.0f;
+    } catch (hresult_error const &) {
+        return 1.0f;
+    }
+}
+
+Size WindowSizeDips()
+{
+    if (!g_window) {
+        return Size{ 0, 0 };
+    }
+    Rect bounds = g_window.Bounds();
+    return Size{ bounds.Width, bounds.Height };
+}
+
+void Log(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    SDL_LogMessageV(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO, fmt, ap);
+    va_end(ap);
+}
+
+} // namespace w10m
+
+extern "C" {
+
+void W10M_SetSDLWindow(SDL_Window *window)
+{
+    g_sdl_window = window;
+}
+
+SDL_Window *W10M_GetSDLWindow(void)
+{
+    return g_sdl_window;
+}
+
+void SDL_W10M_FinishSuspend(void)
+{
+    CompleteSuspend("the application is ready");
+}
+
+static std::atomic<uint64_t> g_last_pump{ 0 };
+
+uint64_t SDL_W10M_LastPumpTicks(void)
+{
+    return g_last_pump.load();
+}
+
+void W10M_PumpEvents(void)
+{
+    g_last_pump.store(GetTickCount64());
+    if (g_window) {
+        g_window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+    }
+}
+
+int SDL_RunApp(int argc, char *argv[], SDL_main_func mainFunction, void *reserved)
+{
+    (void)reserved;
+
+    static char *default_argv[] = { (char *)"SDL_app", nullptr };
+    if (!argv) {
+        argc = 1;
+        argv = default_argv;
+    }
+
+    g_main = mainFunction;
+    g_argc = argc;
+    g_argv = argv;
+
+    // CoreApplication::Run wants the calling thread in the multithreaded
+    // apartment; without it, it fails at once. An application that has
+    // already initialised COM on this thread has done the same.
+    try {
+        winrt::init_apartment();
+    } catch (hresult_error const &) {
+    }
+
+    try {
+        CoreApplication::Run(make<ViewSource>());
+    } catch (hresult_error const &e) {
+        SDL_Log("w10m: CoreApplication::Run failed: 0x%08x %ls", (unsigned)e.code(), e.message().c_str());
+        return -1;
+    }
+
+    return g_exit_code;
+}
+
+} // extern "C"
+
+#endif // SDL_PLATFORM_W10M

@@ -1,0 +1,6 @@
+# The host tools the build runs on (work/hostenv, made by tools/build.py).
+Cython==3.3.0
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+pillow==13.0.0
+setuptools==84.0.0

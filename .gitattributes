@@ -1,0 +1,3 @@
+# Patches apply byte for byte to the trees they were made from.
+*.patch -text
+*.diff -text

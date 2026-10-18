@@ -1,0 +1,12 @@
+# Sources, objects, the staged packages and the host tools (tools/build.py).
+/work/
+
+# The Ren'Py tree: a git worktree of ../renpy on branch w10m-port.
+/engine/
+
+# Signing material.
+*.pfx
+*.cer
+
+__pycache__/
+/app/RenPyW10m/build-number.txt

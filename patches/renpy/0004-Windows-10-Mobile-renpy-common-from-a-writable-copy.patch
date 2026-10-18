@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 04:16:56 +0400
+Subject: [PATCH 4/4] Windows 10 Mobile: renpy/common from a writable copy
+
+The package's own renpy/common is read-only, so the .rpyc files of the
+common scripts could never be written, and every launch would compile
+them again. RENPY_W10M_COMMON names the copy the shell keeps in
+LocalState.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy.py | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/renpy.py b/renpy.py
+index a7b8ba28e..24937f201 100644
+--- a/renpy.py
++++ b/renpy.py
+@@ -87,6 +87,11 @@ def path_to_common(renpy_base):
+     """
+     path = renpy_base + "/renpy/common"
+ 
++    # Windows 10 Mobile: the package's copy is read-only, and every launch
++    # would compile it again. The shell keeps a writable copy in LocalState.
++    if "RENPY_W10M_COMMON" in os.environ:
++        path = os.environ["RENPY_W10M_COMMON"]
++
+     if os.path.isdir(path):
+         return path
+     return None

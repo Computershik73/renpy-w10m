@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 02:44:45 +0400
+Subject: [PATCH 1/2] sys.getwindowsversion() in the app partition: ask ntdll
+ for the version
+
+The app partition has no version resource to read, and the function
+returned NULL without an exception set, which made every call raise
+SystemError (platform.win32_ver() among the callers).
+---
+ Python/sysmodule.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/Python/sysmodule.c b/Python/sysmodule.c
+index d41fe8223deb3fc133d457a0205a2ec0b1529bf7..0d0f737cd2c20426ec8d32aaadee930fb8df9a43 100644
+--- a/Python/sysmodule.c
++++ b/Python/sysmodule.c
+@@ -1516,7 +1516,20 @@ static PyObject *
+ _sys_getwindowsversion_from_kernel32(void)
+ {
+ #ifndef MS_WINDOWS_DESKTOP
+-    return NULL;
++    /* No version resource to read in the app partition; ntdll still has the
++       real version, which GetVersionEx hides from an app. Failing without an
++       exception set made sys.getwindowsversion() raise SystemError. */
++    typedef LONG (WINAPI *RtlGetVersion_t)(OSVERSIONINFOW *);
++    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
++    RtlGetVersion_t get_version = ntdll ?
++        (RtlGetVersion_t)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
++    OSVERSIONINFOW info = {sizeof(info)};
++    if (!get_version || get_version(&info) != 0) {
++        PyErr_SetFromWindowsErr(ERROR_NOT_SUPPORTED);
++        return NULL;
++    }
++    return Py_BuildValue("(kkk)", info.dwMajorVersion, info.dwMinorVersion,
++                         info.dwBuildNumber);
+ #else
+     HANDLE hKernel32;
+     wchar_t kernel32_path[MAX_PATH];

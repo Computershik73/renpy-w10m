@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 04:14:31 +0400
+Subject: [PATCH 2/4] C sources that MSVC compiles
+
+Ren'Py's C was written for GCC and clang. For Windows 10 Mobile it is
+compiled by MSVC for ARM, which has no variable-length arrays and no
+alloca.h, and does not accept a const int in a constant expression.
+
+- renpysound_core.c: the mixing buffers come from alloca, on the stack as
+  before.
+- renpybidicore.c: alloca from malloc.h under MSVC.
+- ffmedia.c: FRAME_PADDING spelled out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ffmedia.c         |  4 +++-
+ src/renpybidicore.c   |  5 ++++-
+ src/renpysound_core.c | 14 +++++++++++---
+ 3 files changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/src/ffmedia.c b/src/ffmedia.c
+index 08f256a0d..9920409a6 100644
+--- a/src/ffmedia.c
++++ b/src/ffmedia.c
+@@ -50,7 +50,9 @@ const int ROW_ALIGNMENT = 16;
+ // Ren'Py needs some padding), FRAME_PADDING * BPS has to be a multiple of
+ // 16 (alignment issues on ARM NEON), and has to match the crop in the
+ // read_video function of renpysound.pyx.
+-const int FRAME_PADDING = ROW_ALIGNMENT / 4;
++// (Spelled out: a const int is not a constant expression in C, and MSVC
++// will not initialise a global with one.)
++const int FRAME_PADDING = 16 / 4; // ROW_ALIGNMENT / 4
+ 
+ const int SPEED = 1;
+ 
+diff --git a/src/renpybidicore.c b/src/renpybidicore.c
+index b240b6d4b..0cc254a4a 100644
+--- a/src/renpybidicore.c
++++ b/src/renpybidicore.c
+@@ -4,7 +4,10 @@
+ 
+ #include <stdlib.h>
+ 
+-#ifndef alloca
++#ifdef _MSC_VER
++#include <malloc.h>
++#define alloca _alloca
++#elif !defined(alloca)
+ #include <alloca.h>
+ #endif
+ 
+diff --git a/src/renpysound_core.c b/src/renpysound_core.c
+index d104bc7c7..d1c5443f4 100644
+--- a/src/renpysound_core.c
++++ b/src/renpysound_core.c
+@@ -30,6 +30,13 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ #include <string.h>
+ #include <renpy/pygame/surface_api.h>
+ 
++#ifdef _MSC_VER
++#include <malloc.h>
++#define alloca _alloca
++#elif !defined(alloca)
++#include <alloca.h>
++#endif
++
+ apply_audio_filter_type RPS_apply_audio_filter = NULL;
+ 
+ SDL_Mutex *name_mutex;
+@@ -446,9 +453,10 @@ static void callback(void *userdata, SDL_AudioStream *stream, int additional_amo
+         length++;
+     }
+ 
+-    float mix_buffer[length * 2];
+-    short stream_buffer[length * 2];
+-    float float_buffer[length * 2];
++    // On the stack, as variable-length arrays were; MSVC has no VLAs.
++    float *mix_buffer = (float *) alloca(length * 2 * sizeof(float));
++    short *stream_buffer = (short *) alloca(length * 2 * sizeof(short));
++    float *float_buffer = (float *) alloca(length * 2 * sizeof(float));
+ 
+     memset(mix_buffer, 0, length * 2 * sizeof(float));
+ 
