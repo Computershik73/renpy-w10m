@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 05:15:03 +0400
-Subject: [PATCH 6/7] Windows 10 Mobile: a switched-to game starts with a new
+Subject: [PATCH] Windows 10 Mobile: a switched-to game starts with a new
  window
 
 The window and GL context of the launcher were kept for the game it

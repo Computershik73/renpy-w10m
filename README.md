@@ -9,8 +9,9 @@ that game. Quitting the game brings you back to the launcher.
 
 Status:
 - Runs on an HP Elite x3 (W10M 1709, Adreno 530).
-- Working: GLES 3.0 through ANGLE, touch, suspend and resume, game switching, and the WARP
-  software fallback.
+- Working: GLES 3.0 through ANGLE and GLES 2.0 on Direct3D feature level 9_3 (tried on the
+  Elite x3 with its device capped at 9_3), touch, suspend and resume, game switching, and the
+  WARP software fallback.
 - Not yet confirmed on a phone: audio, the back button, the on-screen keyboard, game import
   and movies.
 
@@ -24,7 +25,7 @@ Status:
 | **Starting on 1703** | Headers come from SDK 22621, but the binaries link against SDK 15063's `WindowsApp.lib` and `OneCoreUap.lib`. An import the phone does not have would stop the whole package from loading. |
 | **A read-only install directory** | Ren'Py writes next to its scripts (`.rpyc`, the bytecode cache). So `renpy/common` and the bundled games are copied into LocalState once per package version, and run from there. |
 | **The phone's lifecycle** | The window is activated before Python starts, because the phone ends an app whose window does not appear. A heartbeat thread keeps CoreWindow events flowing while Ren'Py compiles scripts. Suspending holds a deferral until Ren'Py has saved, or until just before the phone's deadline. |
-| **GPUs** | Ren'Py needs OpenGL ES 3.0, which ANGLE gives on Direct3D feature level 10+ (Adreno 4xx/5xx: Lumia 950/950 XL, Elite x3). On a 9_3 GPU (Adreno 3xx) it falls through to WARP, Direct3D's software rasterizer, at half resolution. |
+| **GPUs** | ANGLE gives OpenGL ES 3.0 from Direct3D feature level 10 up (the Elite x3's Adreno 530), and ES 2.0 at 9_3, where most Lumias stop (550, 650, 950). Ren'Py's renderer asks for ES 3. On this platform it then asks for ES 2, and at 9_3 it emits its shaders as GLSL ES 1.00 and does without the ES 3 calls and formats. WARP, Direct3D's software rasterizer, is the last resort, at half resolution. |
 | **Games from outside** | The launcher's *Import a game…* opens the folder picker. The game is then copied through the storage API into `LocalState\games`. A phone with full file system access can also run games in place from `Documents\RenPy` or `D:\RenPy`. |
 
 ## Layout
@@ -114,7 +115,8 @@ environment:
 |---|---|
 | `env.RENPY_W10M_GAME=tutorial` | start that game instead of the launcher |
 | `env.RENPY_W10M_TEST_START=the_question` | start the launcher, then that game, as a tap would |
-| `env.SDL_W10M_ANGLE_DEVICE=warp` | render with WARP even on a GPU that has ES 3 |
+| `env.SDL_W10M_ANGLE_DEVICE=fl9_3` | cap the Direct3D device at feature level 9_3, as a Lumia's: OpenGL ES 2 |
+| `env.SDL_W10M_ANGLE_DEVICE=warp` | render with WARP instead of the GPU |
 
 ```bash
 py -3.12 tools/phone.py flag env.RENPY_W10M_GAME=tutorial
@@ -128,5 +130,8 @@ An empty `screenshot.txt` in LocalState makes the app write `screenshot.png` eve
 - No `ssl`, `ctypes`, `sqlite3` or `lzma` in the interpreter, so there are no HTTPS downloads or
   updates from inside a game. `hashlib`'s built-in algorithms are there.
 - No text-to-speech, and no native file dialogs (tinyfiledialogs is left out).
+- At feature level 9_3 (OpenGL ES 2) there are no mipmaps, because textures whose sides aren't
+  powers of two can't have them there. So `blur` draws its child unblurred, a game shrunk
+  well below its size looks grainier, and textures that should repeat are clamped instead.
 - On WARP the game is drawn at half the screen's resolution, and heavy scenes are slow.
 - Saves live in `LocalState\saves\<save_directory>` and go away when the app is uninstalled.

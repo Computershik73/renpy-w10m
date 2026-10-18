@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 05:27:28 +0400
-Subject: [PATCH 7/7] Windows 10 Mobile: the back button
+Subject: [PATCH] Windows 10 Mobile: the back button
 
 It rolls back in a game, as on Android, closes a game menu, and at the
 main menu leaves the game -- for the app's launcher, which the same button

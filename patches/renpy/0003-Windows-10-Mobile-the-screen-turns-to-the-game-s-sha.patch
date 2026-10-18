@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 04:16:36 +0400
-Subject: [PATCH 3/7] Windows 10 Mobile: the screen turns to the game's shape
+Subject: [PATCH] Windows 10 Mobile: the screen turns to the game's shape
 
 Landscape for a game wider than it is tall, portrait otherwise, through
 SDL_HINT_ORIENTATIONS, which the w10m video driver applies to the

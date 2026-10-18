@@ -1,0 +1,445 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 06:18:17 +0400
+Subject: [PATCH] Windows 10 Mobile: OpenGL ES 2 at Direct3D feature level 9_3
+
+Most Lumias (550, 650, 950) have a GPU that stops at feature level 9_3,
+where ANGLE gives OpenGL ES 2 only. On this platform gl2 asks for ES 2 when
+ES 3 can't be had, emits its shaders as GLSL ES 1.00 (which the shader cache
+already could), and does without what ES 2 lacks:
+
+- no pixel buffer objects and no GL_TEXTURE_MAX_LEVEL;
+- GL_UNPACK_ROW_LENGTH only with EXT_unpack_subimage, the rows packed
+  before upload otherwise;
+- without OES_texture_npot, no mipmaps (so no blur), no repeating
+  textures, and mipmap filters fall back to level 0;
+- DEPTH_COMPONENT24 only with OES_depth24, which ANGLE leaves out at 9_3:
+  the packed depth-stencil format then, or 16 bits. (Without this the
+  framebuffer was incomplete and nothing was drawn.)
+
+Pixel buffers are also left out when the renderer is ANGLE under another
+name than angle2 -- Windows 10 Mobile's gles2 is: ANGLE mangled a surface
+whose rows are farther apart than its width, such as an image cropped to
+what isn't transparent (The Question's main menu panel came out a square).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/accelerator.pyx |   4 +-
+ renpy/display/core.py         |   4 +-
+ renpy/display/transform.py    |   2 +-
+ renpy/gl2/gl2draw.pyx         |  42 ++++++----
+ renpy/gl2/gl2texture.pxd      |  13 +++
+ renpy/gl2/gl2texture.pyx      | 144 +++++++++++++++++++++++-----------
+ renpy/gl2/gl2uniform.pyx      |  23 ++++++
+ 7 files changed, 166 insertions(+), 66 deletions(-)
+
+diff --git a/renpy/display/accelerator.pyx b/renpy/display/accelerator.pyx
+index dd635af62..788f2936c 100644
+--- a/renpy/display/accelerator.pyx
++++ b/renpy/display/accelerator.pyx
+@@ -239,7 +239,9 @@ cdef class RenderTransform:
+         else:
+             mr.mesh = True
+ 
+-        if (blur is not None) and (blur > 0):
++        # Blurring samples the mipmaps, which OpenGL ES 2 at Direct3D feature
++        # level 9_3 has none of: there, the child is drawn unblurred.
++        if (blur is not None) and (blur > 0) and getattr(renpy.display.draw, "info", {}).get("mipmaps", True):
+             mr.add_shader("renpy.blur")
+             mr.add_uniform("u_renpy_blur_log2", math.log(blur, 2))
+         else:
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index d3e612141..8f3b1bde9 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -1276,7 +1276,9 @@ class Interface:
+             # reason it failed is that the device can't provide the context.
+             if renpy.android or renpy.ios or renpy.emscripten or renpy.uwp:
+                 raise Exception(
+-                    "Could not set video mode. Ren'Py requires OpenGL ES 3.0, which this device may not support."
++                    "Could not set video mode. Ren'Py requires OpenGL ES {}, which this device may not support.".format(
++                        "2.0" if renpy.uwp else "3.0"
++                    )
+                 )
+ 
+             raise Exception("Could not set video mode.")
+diff --git a/renpy/display/transform.py b/renpy/display/transform.py
+index 0e3113295..994b8e787 100644
+--- a/renpy/display/transform.py
++++ b/renpy/display/transform.py
+@@ -687,7 +687,7 @@ def _predict_transform_shaders(transform, state, shaders):
+     mesh = state.mesh or (True if state.blur else None)
+ 
+     if mesh:
+-        if state.blur is not None and state.blur > 0:
++        if state.blur is not None and state.blur > 0 and getattr(renpy.display.draw, "info", {}).get("mipmaps", True):
+             shaders += ("renpy.blur",)
+         else:
+             shaders += ("renpy.texture",)
+diff --git a/renpy/gl2/gl2draw.pyx b/renpy/gl2/gl2draw.pyx
+index de69a5812..abe26eecc 100644
+--- a/renpy/gl2/gl2draw.pyx
++++ b/renpy/gl2/gl2draw.pyx
+@@ -338,9 +338,15 @@ cdef class GL2Draw:
+ 
+         Desktop: GL 3.3 compatibility, then GL 3.3 core, then GL 2.0
+         compatibility.
++
++        Windows 10 Mobile: GLES 3.0, then GLES 2.0, which is all ANGLE offers
++        on a GPU that stops at Direct3D feature level 9_3 (most Lumias).
+         """
+ 
+         if gles:
++            if renpy.uwp:
++                return [ (3, 0, pygame.GL_CONTEXT_PROFILE_ES), (2, 0, pygame.GL_CONTEXT_PROFILE_ES) ]
++
+             return [ (3, 0, pygame.GL_CONTEXT_PROFILE_ES) ]
+ 
+         return [
+@@ -585,7 +591,8 @@ cdef class GL2Draw:
+         if self.window is None:
+             if gles:
+                 renpy.display.log.write(
+-                    "Could not create an OpenGL ES 3.0 context, which Ren'Py requires.")
++                    "Could not create an OpenGL ES %d.0 context, which Ren'Py requires.",
++                    2 if renpy.uwp else 3)
+ 
+             return False
+ 
+@@ -1040,6 +1047,21 @@ cdef class GL2Draw:
+         self.texture_loader.max_texture_width = width
+         self.texture_loader.max_texture_height = height
+ 
++        # The depth renderbuffer's format. OpenGL ES 2 has DEPTH_COMPONENT24
++        # only through OES_depth24, which ANGLE leaves out at Direct3D feature
++        # level 9_3: there, the depth is the packed depth-stencil format's.
++        cdef GLenum depth_format = GL_DEPTH_COMPONENT
++
++        if self.gles:
++            if renpy.config.depth_size < 24:
++                depth_format = GL_DEPTH_COMPONENT16
++            elif not self.texture_loader.es2 or "GL_OES_depth24" in self.gl_extensions:
++                depth_format = GL_DEPTH_COMPONENT24
++            elif "GL_OES_packed_depth_stencil" in self.gl_extensions:
++                depth_format = GL_DEPTH24_STENCIL8
++            else:
++                depth_format = GL_DEPTH_COMPONENT16
++
+         # Full-size fbo.
+         self.change_fbo(self.fbo)
+ 
+@@ -1056,14 +1078,7 @@ cdef class GL2Draw:
+ 
+             glBindRenderbuffer(GL_RENDERBUFFER, self.depth_renderbuffer)
+ 
+-            if self.gles:
+-                if renpy.config.depth_size >= 24:
+-                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height)
+-                else:
+-                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height)
+-
+-            else:
+-                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT, width, height)
++            glRenderbufferStorage(GL_RENDERBUFFER, depth_format, width, height)
+ 
+             glFramebufferRenderbuffer(
+                 GL_FRAMEBUFFER,
+@@ -1087,14 +1102,7 @@ cdef class GL2Draw:
+ 
+             glBindRenderbuffer(GL_RENDERBUFFER, self.depth_renderbuffer_1px)
+ 
+-            if self.gles:
+-                if renpy.config.depth_size >= 24:
+-                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, 1, 1)
+-                else:
+-                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, 1, 1)
+-
+-            else:
+-                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT, 1, 1)
++            glRenderbufferStorage(GL_RENDERBUFFER, depth_format, 1, 1)
+ 
+             glFramebufferRenderbuffer(
+                 GL_FRAMEBUFFER,
+diff --git a/renpy/gl2/gl2texture.pxd b/renpy/gl2/gl2texture.pxd
+index eb19d58ac..84a4945df 100644
+--- a/renpy/gl2/gl2texture.pxd
++++ b/renpy/gl2/gl2texture.pxd
+@@ -52,6 +52,19 @@ cdef class TextureLoader:
+ 
+     cdef public GLfloat max_anisotropy
+ 
++    # What an OpenGL ES 2 context (Direct3D feature level 9_3, through
++    # ANGLE) lacks. es2: no pixel buffer objects and no GL_TEXTURE_MAX_LEVEL.
++    # limited_npot: a texture whose sides aren't powers of two can have no
++    # mipmaps and only clamp at its edges (no OES_texture_npot).
++    # row_length: GL_UNPACK_ROW_LENGTH works (ES 2 needs
++    # EXT_unpack_subimage for it).
++    cdef public bint es2
++    cdef public bint limited_npot
++    cdef public bint row_length
++
++    # Whether surfaces are uploaded through a pixel buffer object.
++    cdef public bint pixel_buffers
++
+ 
+ cdef class GLTexture(GL2Model):
+ 
+diff --git a/renpy/gl2/gl2texture.pyx b/renpy/gl2/gl2texture.pyx
+index a0f3bdb66..d97a2502e 100644
+--- a/renpy/gl2/gl2texture.pyx
++++ b/renpy/gl2/gl2texture.pyx
+@@ -74,6 +74,58 @@ cdef GLenum TEXTURE_SWIZZLE_A = 0x8E45
+ 
+ ################################################################################
+ 
++cdef void upload_surface(TextureLoader loader, SDL_Surface *s, int width, int height):
++    """
++    Loads the RGBA pixels of `s` into level 0 of the bound texture.
++    """
++
++    cdef GLuint pixel_buffer
++    cdef unsigned char *packed
++    cdef int row = width * 4
++    cdef int y
++
++    # Use a pixel buffer to create a texture.
++    # Why use a Pixel Buffer? Apart from potentially being faster, this
++    # works around a bug in Samsung android devices running Android 11,
++    # where glTexImage2D doesn't seem to work when the pixels are not
++    # aligned.
++
++    # But it doesn't seem to work with ANGLE or emscripten, so we avoid using PBOs when
++    # angle is in use (TextureLoader.pixel_buffers).
++
++    if loader.pixel_buffers:
++
++        glGenBuffers(1, &pixel_buffer)
++        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pixel_buffer)
++        glBufferData(GL_PIXEL_UNPACK_BUFFER, s.h * s.pitch, s.pixels, GL_STREAM_DRAW)
++        glPixelStorei(GL_UNPACK_ROW_LENGTH, s.pitch // 4)
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, <void *> 0)
++        glDeleteBuffers(1, &pixel_buffer)
++
++    elif loader.row_length:
++        glPixelStorei(GL_UNPACK_ROW_LENGTH, s.pitch // 4)
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels)
++
++    elif s.pitch == row:
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels)
++
++    else:
++        # OpenGL ES 2 without EXT_unpack_subimage reads the rows back to
++        # back, so a surface with farther apart rows (a subsurface) is
++        # packed first.
++        packed = <unsigned char *> malloc(row * height)
++
++        if packed == NULL:
++            raise MemoryError()
++
++        for y in range(height):
++            memcpy(packed + y * row, <unsigned char *> s.pixels + y * s.pitch, row)
++
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, packed)
++
++        free(packed)
++
++
+ cdef class TextureLoader:
+ 
+     def __init__(TextureLoader self, GL2Draw draw):
+@@ -83,6 +135,31 @@ cdef class TextureLoader:
+         self.texture_load_queue = weakref.WeakSet()
+         self.draw = draw
+ 
++        glsl_version = draw.info.get("glsl_version", None) or 0
++        self.es2 = draw.gles and glsl_version < 300
++        self.limited_npot = self.es2 and "GL_OES_texture_npot" not in draw.gl_extensions
++        self.row_length = not self.es2 or "GL_EXT_unpack_subimage" in draw.gl_extensions
++
++        # Not with ANGLE, whether it is the angle2 renderer or OpenGL ES that
++        # turns out to be ANGLE (Windows 10 Mobile's): its pixel buffers mangle
++        # a surface whose rows are farther apart than its width (an image
++        # cropped to what isn't transparent), and OpenGL ES 2 has none.
++        self.pixel_buffers = not (
++            renpy.emscripten
++            or draw.angle
++            or self.es2
++            or "ANGLE" in (draw.info.get("gpu_name", None) or "")
++            )
++
++        # Without mipmaps there is no blur (renpy.blur samples smaller levels).
++        draw.info["mipmaps"] = not self.limited_npot
++
++        if self.es2:
++            renpy.display.log.write(
++                "OpenGL ES 2: %s, %s.",
++                "textures of any size have mipmaps" if not self.limited_npot else "no mipmaps (no OES_texture_npot)",
++                "rows are packed by GL" if self.row_length else "rows are packed before upload")
++
+     def init(self):
+ 
+         if self.allocated:
+@@ -337,6 +414,9 @@ cdef class GLTexture(GL2Model):
+         when it's loaded).
+         """
+ 
++        if self.loader.limited_npot:
++            return False
++
+         rv = properties.get("mipmap", renpy.config.mipmap)
+ 
+         if rv == "auto":
+@@ -372,6 +452,9 @@ cdef class GLTexture(GL2Model):
+         cdef GLuint texture
+         cdef bint two_components = (format == GL_LUMINANCE_ALPHA)
+ 
++        if self.loader.limited_npot:
++            mipmap = False
++
+         glGenTextures(1, &texture)
+         glBindTexture(GL_TEXTURE_2D, texture)
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+@@ -388,7 +471,8 @@ cdef class GLTexture(GL2Model):
+             format = GL_RG if two_components else GL_RED
+ 
+         glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
++        if self.loader.row_length:
++            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
+         glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data)
+         glPixelStorei(GL_UNPACK_ALIGNMENT, 4)
+ 
+@@ -539,27 +623,7 @@ cdef class GLTexture(GL2Model):
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+ 
+-        # Use a pixel buffer to create a texture.
+-        # Why use a Pixel Buffer? Apart from potentially being faster, this
+-        # works around a bug in Samsung android devices running Android 11,
+-        # where glTexImage2D doesn't seem to work when the pixels are not
+-        # aligned.
+-
+-        # But it doesn't seem to work with ANGLE or emscripten, so we avoid using PBOs when
+-        # angle is in use.
+-
+-        if not renpy.emscripten and not draw.angle:
+-
+-            glGenBuffers(1, &pixel_buffer)
+-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pixel_buffer)
+-            glBufferData(GL_PIXEL_UNPACK_BUFFER, s.h * s.pitch, s.pixels, GL_STREAM_DRAW)
+-            glPixelStorei(GL_UNPACK_ROW_LENGTH, s.pitch // 4)
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, <void *> 0)
+-            glDeleteBuffers(1, &pixel_buffer)
+-
+-        else:
+-            glPixelStorei(GL_UNPACK_ROW_LENGTH, s.pitch // 4)
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels)
++        upload_surface(self.loader, s, self.width, self.height)
+ 
+ 
+         mesh = Mesh2.texture_rectangle(-1.0, -1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0)
+@@ -619,28 +683,7 @@ cdef class GLTexture(GL2Model):
+         self.allocate_texture(premultiplied, self.width, self.height, self.properties)
+         glBindTexture(GL_TEXTURE_2D, premultiplied)
+ 
+-        # Use a pixel buffer to create a texture.
+-        # Why use a Pixel Buffer? Apart from potentially being faster, this
+-        # works around a bug in Samsung android devices running Android 11,
+-        # where glTexImage2D doesn't seem to work when the pixels are not
+-        # aligned.
+-
+-        # But it doesn't seem to work with ANGLE or emscripten, so we avoid using PBOs when
+-        # angle is in use.
+-
+-        if not renpy.emscripten and not draw.angle:
+-
+-            glGenBuffers(1, &pixel_buffer)
+-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pixel_buffer)
+-            glBufferData(GL_PIXEL_UNPACK_BUFFER, s.h * s.pitch, s.pixels, GL_STREAM_DRAW)
+-            glPixelStorei(GL_UNPACK_ROW_LENGTH, s.pitch // 4)
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, <void *> 0)
+-            glDeleteBuffers(1, &pixel_buffer)
+-
+-        else:
+-
+-            glPixelStorei(GL_UNPACK_ROW_LENGTH, s.pitch // 4)
+-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels)
++        upload_surface(self.loader, s, self.width, self.height)
+ 
+         self.mipmap_texture(premultiplied, self.width, self.height, self.properties)
+ 
+@@ -674,7 +717,11 @@ cdef class GLTexture(GL2Model):
+         if not self.has_mipmaps():
+             max_level = 0
+ 
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, max_level)
++        # OpenGL ES 2 has no GL_TEXTURE_MAX_LEVEL: there, a texture is
++        # complete with every level down to 1x1, or with only level 0 and a
++        # filter that doesn't use the others.
++        if not self.loader.es2:
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, max_level)
+ 
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+ 
+@@ -724,7 +771,9 @@ cdef class GLTexture(GL2Model):
+             level = 0
+ 
+         glBindTexture(GL_TEXTURE_2D, tex)
+-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level)
++
++        if not self.loader.es2:
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level)
+ 
+         if level == 0:
+             return
+@@ -745,6 +794,9 @@ cdef class GLTexture(GL2Model):
+         if self.properties["mipmap"]:
+             return
+ 
++        if self.loader.limited_npot:
++            return
++
+         self.properties["mipmap"] = True
+         self.loader.total_texture_size += int(self.width * self.height * 4 * .34)
+ 
+diff --git a/renpy/gl2/gl2uniform.pyx b/renpy/gl2/gl2uniform.pyx
+index 32b9ec6f9..3a598f71f 100644
+--- a/renpy/gl2/gl2uniform.pyx
++++ b/renpy/gl2/gl2uniform.pyx
+@@ -316,6 +316,15 @@ TEXTURE_SCALING = {
+     "linear_mipmap_linear" : (GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR),
+ }
+ 
++# The filter from level 0 alone each mipmap filter becomes, for a texture
++# with no mipmaps on OpenGL ES 2, which has no GL_TEXTURE_MAX_LEVEL.
++cdef dict ES2_LEVEL_0_FILTER = {
++    GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST,
++    GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST,
++    GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR,
++    GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR,
++}
++
+ cdef dict _SAMPLER_TARGETS = {
+     "sampler2D": GL_TEXTURE_2D,
+     "sampler3D": GL_TEXTURE_3D,
+@@ -397,6 +406,20 @@ cdef class SamplerSetter(Setter):
+             elif "texture_scaling" in context.properties:
+                 mag_filter, min_filter = TEXTURE_SCALING[context.properties["texture_scaling"]]
+ 
++        # OpenGL ES 2 (Direct3D feature level 9_3) samples a texture whose
++        # filter wants mipmaps it doesn't have, or whose sides aren't powers
++        # of two that repeats, as black. Such a texture is filtered from
++        # level 0 and clamped instead.
++        if texture.loader.es2:
++            if not (texture.properties and texture.properties.get("mipmap", False)):
++                min_filter = ES2_LEVEL_0_FILTER.get(min_filter, min_filter)
++
++            if texture.loader.limited_npot:
++                if wrap_s != GL_CLAMP_TO_EDGE:
++                    wrap_s = GL_CLAMP_TO_EDGE
++                if wrap_t != GL_CLAMP_TO_EDGE:
++                    wrap_t = GL_CLAMP_TO_EDGE
++
+         # Force anisotropy to 1.0 if the min filter is a nearest filter, as anisotropy doesn't make sense in that case.
+         if min_filter == GL_NEAREST:
+             anisotropy = 1.0

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 04:10:10 +0400
-Subject: [PATCH 1/7] Windows 10 Mobile (UWP): a platform of its own
+Subject: [PATCH] Windows 10 Mobile (UWP): a platform of its own
 
 renpy.uwp, detected from RENPY_PLATFORM=uwp-*, which the renpy-w10m shell
 sets: Windows underneath, but none of the desktop's APIs, a read-only

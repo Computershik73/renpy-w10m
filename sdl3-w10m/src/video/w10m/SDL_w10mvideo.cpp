@@ -77,9 +77,10 @@ using winrt::Windows::System::VirtualKey;
 // pixel; 0.5 a quarter of them.
 #define SDL_HINT_W10M_RESOLUTION_SCALE "SDL_W10M_RESOLUTION_SCALE"
 
-// The hint: "warp" to draw with WARP, Direct3D's software rasteriser, even
-// where the GPU would do (to see how a phone whose GPU stops at feature level
-// 9_3 fares, where WARP is the way to OpenGL ES 3).
+// The hint, for testing on a phone with a newer GPU: "fl9_3" caps the
+// Direct3D device at feature level 9_3, which the Direct3D runtime then holds
+// any GPU to -- the Lumia 550/650/950's level, OpenGL ES 2 only; "warp" draws
+// with WARP, Direct3D's software rasteriser, instead of the GPU.
 #define SDL_HINT_W10M_ANGLE_DEVICE "SDL_W10M_ANGLE_DEVICE"
 
 struct SDL_WindowData
@@ -738,26 +739,36 @@ static bool W10M_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
         EGL_NONE
     };
     const EGLint *attempts[] = { fl10, fl93, warp };
-    const char *names[] = { "Direct3D 11, feature level 10+", "Direct3D 11, feature level 9_3", "WARP" };
+    const char *names[] = { "Direct3D 11", "Direct3D 11, capped at feature level 9_3", "WARP" };
     int first = 0;
+    int last = 2;
 
-    // SDL_W10M_ANGLE_DEVICE=warp: the software rasteriser even where the GPU
-    // would do, to see how a 9_3 phone fares.
     const char *device = SDL_GetHint(SDL_HINT_W10M_ANGLE_DEVICE);
-    if (device && SDL_strcasecmp(device, "warp") == 0) {
-        first = 2;
+    bool forced = false;
+    if (device && SDL_strcasecmp(device, "fl9_3") == 0) {
+        first = last = 1;
+        forced = true;
+    } else if (device && SDL_strcasecmp(device, "warp") == 0) {
+        first = last = 2;
+        forced = true;
     }
 
-    // OpenGL ES 3 is what the application asks for (Ren'Py does): ANGLE
-    // offers it from feature level 10 up, and a GPU that stops at 9_3 -- the
-    // Lumias' -- gives OpenGL ES 2 only. There, WARP, which is feature level
-    // 11 in software, is the way to an ES 3 context at all.
+    // ANGLE offers OpenGL ES 3 from feature level 10 up; a GPU that stops at
+    // 9_3 -- the Lumias' Adreno 3xx -- gives OpenGL ES 2 only. An application
+    // asking for ES 3 (Ren'Py does, first) gets the GPU or nothing, so that it
+    // asks again for ES 2 (Ren'Py does, on this platform) and draws on the
+    // GPU, rather than getting ES 3 from WARP, which is feature level 11 on
+    // the CPU and slower than any phone's GPU. For ES 2, WARP is the last
+    // resort.
     bool want_es3 = _this->gl_config.major_version >= 3;
+    if (want_es3 && !forced) {
+        last = 0;
+    }
 
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLint major = 0, minor = 0;
     int chosen = -1;
-    for (int i = first; i < 3; i++) {
+    for (int i = first; i <= last; i++) {
         display = getPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, attempts[i]);
         if (display == EGL_NO_DISPLAY || _this->egl_data->eglInitialize(display, &major, &minor) != EGL_TRUE) {
             display = EGL_NO_DISPLAY;
@@ -777,7 +788,7 @@ static bool W10M_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
             }
         }
 
-        SDL_Log("w10m: EGL %d.%d on %s", major, minor, names[i]);
+        SDL_Log("w10m: EGL %d.%d on %s, for OpenGL ES %d", major, minor, names[i], want_es3 ? 3 : 2);
         chosen = i;
         break;
     }

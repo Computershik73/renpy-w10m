@@ -149,14 +149,42 @@ def start_screenshots():
 
     import threading
 
+    # OpenGL errors, which Ren'Py itself never asks for: those the frames
+    # drawn since the last screenshot left, then the screenshot's own. Twenty
+    # lines a run at most, with the renderer's extensions once.
+    gl_notes = {"extensions": False, "errors": 0}
+
+    def gl_errors(when):
+        import renpy.uguu.uguu as uguu
+
+        codes = [ ]
+        while len(codes) < 16:
+            error = uguu.glGetError()
+            if not error:
+                break
+            codes.append("0x%04x" % error)
+
+        if codes and gl_notes["errors"] < 20:
+            gl_notes["errors"] += 1
+            log("GL errors", when + ":", " ".join(codes))
+
     def take():
         import renpy
 
+        draw = renpy.display.draw
+
+        if not gl_notes["extensions"]:
+            gl_notes["extensions"] = True
+            log("GL extensions:", " ".join(sorted(getattr(draw, "gl_extensions", None) or ())))
+
         try:
+            gl_errors("from the frames")
+
             # A quarter of the screen's size is plenty to see by, and is
             # written whole before it replaces the last one: an app stopped
             # halfway through a write leaves the previous picture.
             data = renpy.exports.screenshot_to_bytes((960, 540))
+            gl_errors("from the screenshot")
             tmp = os.path.join(LOCAL, "screenshot.tmp")
             with open(tmp, "wb") as f:
                 f.write(data)

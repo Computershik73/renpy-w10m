@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 04:56:52 +0400
-Subject: [PATCH 5/7] Windows 10 Mobile: one app, every game
+Subject: [PATCH] Windows 10 Mobile: one app, every game
 
 The app's launcher (a small Ren'Py game of renpy-w10m's) starts a game by
 naming its base directory in RENPY_W10M_SWITCH_GAME and restarting Ren'Py
