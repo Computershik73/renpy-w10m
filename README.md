@@ -124,6 +124,10 @@ py -3.12 tools/phone.py flag env.RENPY_W10M_GAME=tutorial
 
 An empty `screenshot.txt` in LocalState makes the app write `screenshot.png` every five seconds.
 
+`leave.txt` in LocalState makes the app open the phone's Settings in front of itself every half
+minute. The portal can only start other apps behind it, so this is how a suspension is driven
+from the PC: `py -3.12 tools/phone.py launch` brings the app back, and that is the resume.
+
 ## Limitations
 
 - ARM32 phones only. There is no x86 package for the emulator.
