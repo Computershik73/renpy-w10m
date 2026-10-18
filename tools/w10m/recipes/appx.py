@@ -9,7 +9,8 @@ Python code and common files, the bundled games, packed and signed.
                               LocalState on first start: see w10m_main.py)
 
 RENPY_W10M_GAMES names the games to bundle, as directories of the Ren'Py
-tree or absolute paths separated by semicolons (default: the_question).
+tree or absolute paths separated by semicolons (default: the_question and
+tutorial).
 """
 
 import os
@@ -47,7 +48,7 @@ def copy_tree(src: Path, dst: Path, skip_dirs=SKIP_DIRS, skip_ext=()):
 
 
 def games(renpy: Path):
-    wanted = os.environ.get("RENPY_W10M_GAMES", "the_question")
+    wanted = os.environ.get("RENPY_W10M_GAMES", "the_question;tutorial")
     rv = []
     for g in wanted.split(";"):
         if not g:
@@ -73,7 +74,13 @@ def vc_version(renpy: Path):
     spec = importlib.util.spec_from_file_location("renpy_w10m_versions", renpy / "renpy" / "versions.py")
     versions = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(versions)
-    rv = versions.generate_vc_version()
+    # versions.py asks git where it is from the current directory.
+    cwd = os.getcwd()
+    os.chdir(renpy)
+    try:
+        rv = versions.generate_vc_version()
+    finally:
+        os.chdir(cwd)
     msvc.say(f"    Ren'Py {rv['version']} ({rv['branch']})")
 
 

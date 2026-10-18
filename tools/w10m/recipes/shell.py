@@ -22,11 +22,12 @@ def build():
     lib = common.prefix_lib()
 
     objs = msvc.compile(
-        [here / "shell.cpp"],
+        [here / "shell.cpp", here / "importer.cpp"],
         out,
         includes=[inc / "python3.12", inc],
         defines=["Py_NO_ENABLE_SHARED", "UNICODE", "_UNICODE", "NOMINMAX"],
-        cxxflags=["/bigobj"],
+        # C++20 for C++/WinRT's coroutines (the importer's co_await).
+        cxxflags=["/bigobj", "/std:c++20"],
     )
 
     exe = msvc.link(

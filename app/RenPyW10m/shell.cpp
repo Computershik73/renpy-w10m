@@ -24,6 +24,8 @@
 
 #include <Python.h>
 
+#include "importer.h"
+
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -142,7 +144,26 @@ PyObject *W10mLog(PyObject *, PyObject *args)
     Py_RETURN_NONE;
 }
 
+PyObject *W10mImportGame(PyObject *, PyObject *)
+{
+    return PyBool_FromLong(ImportStart());
+}
+
+PyObject *W10mImportStatus(PyObject *, PyObject *)
+{
+    ImportStatus s = ImportGetStatus();
+    return Py_BuildValue("{s:s,s:s,s:s,s:s,s:i,s:i}", "state", s.state.c_str(), "name", s.name.c_str(), "path",
+                         s.path.c_str(), "error", s.error.c_str(), "total", s.total, "done", s.done);
+}
+
+void ImportLog(const char *text)
+{
+    Log("%s", text);
+}
+
 PyMethodDef g_methods[] = {
+    { "import_game", W10mImportGame, METH_NOARGS, "Picks a game's folder and copies it into LocalState\games." },
+    { "import_status", W10mImportStatus, METH_NOARGS, "The progress of import_game, as a dict." },
     { "finish_suspend", W10mFinishSuspend, METH_NOARGS, "The game has saved; the phone may suspend it now." },
     { "open_url", W10mOpenUrl, METH_VARARGS, "Opens a URI with the phone's handler for it." },
     { "log", W10mLog, METH_VARARGS, "Writes a line to LocalState\\renpy-w10m.log." },
@@ -242,6 +263,7 @@ void SetupEnvironment()
 int RenPyMain(int argc, char *argv[])
 {
     SDL_SetLogOutputFunction(SdlLog, nullptr);
+    ImportSetLog(ImportLog);
 
     // Python's sys.stdout and sys.stderr: a file. Ren'Py writes its own
     // log.txt besides; this one has what happens before and around it.

@@ -134,7 +134,9 @@ def build():
         root=src,
         includes=includes,
         flags=flags,
-        cxxflags=["/bigobj", "/permissive-"],
+        # C++20, as the shell is: C++/WinRT picks its coroutine ABI by the
+        # language version, and the two must match at link time.
+        cxxflags=["/bigobj", "/permissive-", "/std:c++20"],
     )
 
     msvc.archive(objs, common.prefix_lib() / "SDL3.lib")

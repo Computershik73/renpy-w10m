@@ -31,9 +31,9 @@ init -10 python:
 
         try:
             with open(os.path.join(path, "game", "options.rpy"), encoding="utf-8") as f:
-                m = re.search(r'define\s+config\.name\s*=\s*(?:_\()?\s*["\']([^"\']+)', f.read())
+                m = re.search(r'define\s+config\.name\s*=\s*(?:_\()?\s*(["\'])(.+?)\1', f.read())
                 if m:
-                    return m.group(1)
+                    return m.group(2)
         except Exception:
             pass
 
@@ -63,6 +63,40 @@ init -10 python:
         store.w10m_games = w10m_find_games()
         renpy.restart_interaction()
 
+    # Importing: the phone's folder picker, then a copy into
+    # LocalState\games by the shell (importer.cpp), for phones whose
+    # Documents and SD card the app may not read by itself.
+
+    def w10m_import():
+        import _renpy_w10m
+        _renpy_w10m.import_game()
+        renpy.restart_interaction()
+
+    def w10m_import_status():
+        import _renpy_w10m
+        return _renpy_w10m.import_status()
+
+    def w10m_poll_import():
+        state = w10m_import_status()["state"]
+        if state == "done" and store.w10m_last_import != "done":
+            store.w10m_games = w10m_find_games()
+        store.w10m_last_import = state
+        renpy.restart_interaction()
+
+    def w10m_import_text(s):
+        state = s["state"]
+        if state == "picking":
+            return "Choose the folder of a game -- the one with game in it."
+        if state == "listing":
+            return "Looking through {} ({} files)...".format(s["name"], s["total"])
+        if state == "copying":
+            return "Copying {}: {} of {} files...".format(s["name"], s["done"], s["total"])
+        if state == "done":
+            return "{} is ready.".format(s["name"])
+        if state == "failed":
+            return "Import failed: " + s["error"]
+        return ""
+
     def w10m_test_start():
         """
         Testing: RENPY_W10M_TEST_START (a directory under LocalState\\games)
@@ -81,6 +115,7 @@ init -10 python:
         renpy.utter_restart()
 
 default w10m_games = w10m_find_games()
+default w10m_last_import = "idle"
 
 style w10m_text is default:
     color "#ffffff"
@@ -106,6 +141,11 @@ screen w10m_launcher():
 
     if "RENPY_W10M_TEST_START" in os.environ:
         timer 1.0 action Function(w10m_test_start)
+
+    $ w10m_status = w10m_import_status()
+
+    if w10m_status["state"] in ("picking", "listing", "copying") or w10m_last_import != w10m_status["state"]:
+        timer 0.5 repeat True action Function(w10m_poll_import)
 
     vbox:
         xfill True
@@ -137,11 +177,18 @@ screen w10m_launcher():
                         action Function(w10m_start, path)
 
                         vbox:
-                            text name style "w10m_text"
-                            text path style "w10m_small"
+                            text name style "w10m_text" substitute False
+                            text path style "w10m_small" substitute False
+
+                if w10m_import_text(w10m_status):
+                    text w10m_import_text(w10m_status):
+                        style "w10m_small"
+                        substitute False
+                        color "#ffd27f"
+                        xpos 36
 
                 if not w10m_games:
-                    text "No games yet. Put a game's folder -- the one with game\\ in it -- into Documents\\RenPy or D:\\RenPy, then Refresh.":
+                    text "No games yet. Import one -- pick the folder with game\\ in it -- or, with full file system access, put it into Documents\\RenPy or D:\\RenPy and Refresh.":
                         style "w10m_small"
                         xalign 0.5
                         text_align 0.5
@@ -152,6 +199,11 @@ screen w10m_launcher():
             xalign 0.5
             yalign 1.0
             spacing 20
+
+            textbutton "Import a game...":
+                style "w10m_tool"
+                text_style "w10m_text"
+                action Function(w10m_import)
 
             textbutton "Refresh":
                 style "w10m_tool"

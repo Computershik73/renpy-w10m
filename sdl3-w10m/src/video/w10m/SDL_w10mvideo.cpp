@@ -29,6 +29,7 @@ extern "C" {
 #include "../../events/SDL_mouse_c.h"
 #include "../../events/SDL_touch_c.h"
 #include "../../events/SDL_windowevents_c.h"
+#include "../../core/windows/SDL_windows.h"
 }
 
 #include <winrt/Windows.Devices.Input.h>
@@ -39,6 +40,7 @@ extern "C" {
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.Popups.h>
+#include <winrt/Windows.UI.Text.Core.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include <cmath>
@@ -90,6 +92,9 @@ namespace {
 SDL_Window *g_window = nullptr;
 float g_resolution_scale = 1.0f;
 bool g_text_input = false;
+// The text input context has the focus (see below): it delivers the text,
+// and Backspace and Return as well.
+bool g_edit_focused = false;
 
 std::vector<event_token> g_tokens;
 CoreWindow g_tokens_window{ nullptr };
@@ -328,6 +333,9 @@ SDL_Scancode ScancodeFor(VirtualKey key)
 void OnKey(KeyEventArgs const &args, bool down)
 {
     SDL_Scancode code = ScancodeFor(args.VirtualKey());
+    if (g_edit_focused && (code == SDL_SCANCODE_BACKSPACE || code == SDL_SCANCODE_RETURN)) {
+        return;
+    }
     if (code != SDL_SCANCODE_UNKNOWN) {
         SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, (int)args.VirtualKey(), code, down);
     }
@@ -335,7 +343,7 @@ void OnKey(KeyEventArgs const &args, bool down)
 
 void OnCharacter(CharacterReceivedEventArgs const &args)
 {
-    if (!g_text_input) {
+    if (!g_text_input || g_edit_focused) {
         return;
     }
     uint32_t ch = args.KeyCode();
@@ -781,25 +789,173 @@ static void W10M_GLES_DefaultProfileConfig(SDL_VideoDevice *_this, int *mask, in
     *minor = 0;
 }
 
-// Text input: the characters typed come through CharacterReceived while
-// it is on. The on-screen keyboard is the shell's to show: an app made of a
-// CoreWindow alone has nothing focused for it to type into.
+// Text input. A window made of a CoreWindow alone has nothing focused for
+// the on-screen keyboard to type into, so text input is a CoreTextEditContext
+// (Windows.UI.Text.Core): while SDL's text input is on it has the focus, the
+// keyboard types into it, and what it changes becomes SDL text and
+// backspaces.
+//
+// The context's text is a model, not the game's: SDL does not know what the
+// game's input field holds. It is kept at a run of placeholder spaces before
+// the caret, so that the keyboard always has something to delete -- a
+// backspace on an empty context would be swallowed -- and every deletion is
+// a backspace for the game.
+
+namespace {
+
+using namespace winrt::Windows::UI::Text::Core;
+
+const int PLACEHOLDER = 32;
+CoreTextEditContext g_edit{ nullptr };
+std::wstring g_model;
+
+void ResetModel()
+{
+    g_model.assign(PLACEHOLDER, L' ');
+    if (g_edit) {
+        CoreTextRange all{ 0, (int32_t)g_model.size() };
+        CoreTextRange caret{ (int32_t)g_model.size(), (int32_t)g_model.size() };
+        g_edit.NotifyTextChanged(all, (int32_t)g_model.size(), caret);
+    }
+}
+
+void SendKeyPress(SDL_Scancode code)
+{
+    SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, code, true);
+    SDL_SendKeyboardKey(0, SDL_DEFAULT_KEYBOARD_ID, 0, code, false);
+}
+
+void OnTextUpdating(CoreTextTextUpdatingEventArgs const &args)
+{
+    CoreTextRange range = args.Range();
+    std::wstring text(args.Text());
+
+    int32_t start = SDL_clamp(range.StartCaretPosition, 0, (int32_t)g_model.size());
+    int32_t end = SDL_clamp(range.EndCaretPosition, start, (int32_t)g_model.size());
+
+    // What is replaced is deleted from the game's field first: one
+    // backspace for each character, as far as the deletion reaches back
+    // from the caret (the end of the model).
+    for (int32_t i = start; i < end; i++) {
+        SendKeyPress(SDL_SCANCODE_BACKSPACE);
+    }
+
+    std::wstring typed;
+    for (wchar_t c : text) {
+        if (c == L'\r' || c == L'\n') {
+            if (!typed.empty()) {
+                char *utf8 = WIN_StringToUTF8W(typed.c_str());
+                SDL_SendKeyboardText(utf8);
+                SDL_free(utf8);
+                typed.clear();
+            }
+            SendKeyPress(SDL_SCANCODE_RETURN);
+        } else {
+            typed += c;
+        }
+    }
+    if (!typed.empty()) {
+        char *utf8 = WIN_StringToUTF8W(typed.c_str());
+        SDL_SendKeyboardText(utf8);
+        SDL_free(utf8);
+    }
+
+    g_model.replace(start, end - start, text);
+    args.Result(CoreTextTextUpdatingResult::Succeeded);
+
+    // Refilled once the run of placeholders runs low, so the next backspace
+    // still has something to delete.
+    if (g_model.size() < PLACEHOLDER / 2 || g_model.size() > 4 * PLACEHOLDER) {
+        ResetModel();
+    }
+}
+
+void EnsureEditContext()
+{
+    if (g_edit) {
+        return;
+    }
+
+    g_edit = CoreTextServicesManager::GetForCurrentView().CreateEditContext();
+    g_edit.InputScope(CoreTextInputScope::Default);
+    g_edit.InputPaneDisplayPolicy(CoreTextInputPaneDisplayPolicy::Manual);
+
+    g_edit.TextRequested([](CoreTextEditContext const &, CoreTextTextRequestedEventArgs const &args) {
+        CoreTextTextRequest request = args.Request();
+        CoreTextRange range = request.Range();
+        int32_t start = SDL_clamp(range.StartCaretPosition, 0, (int32_t)g_model.size());
+        int32_t end = SDL_clamp(range.EndCaretPosition, start, (int32_t)g_model.size());
+        request.Text(winrt::hstring(g_model.substr(start, end - start)));
+    });
+    g_edit.SelectionRequested([](CoreTextEditContext const &, CoreTextSelectionRequestedEventArgs const &args) {
+        int32_t caret = (int32_t)g_model.size();
+        args.Request().Selection(CoreTextRange{ caret, caret });
+    });
+    g_edit.SelectionUpdating([](CoreTextEditContext const &, CoreTextSelectionUpdatingEventArgs const &args) {
+        // The caret stays at the end: the game's field moves its own.
+        args.Result(CoreTextSelectionUpdatingResult::Failed);
+    });
+    g_edit.TextUpdating([](CoreTextEditContext const &, CoreTextTextUpdatingEventArgs const &args) {
+        OnTextUpdating(args);
+    });
+    g_edit.FocusRemoved([](CoreTextEditContext const &, IInspectable const &) {
+        g_edit_focused = false;
+    });
+
+    ResetModel();
+}
+
+} // namespace
 
 static bool W10M_StartTextInput(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
 {
     g_text_input = true;
+    try {
+        EnsureEditContext();
+        ResetModel();
+        if (!g_edit_focused) {
+            g_edit.NotifyFocusEnter();
+            g_edit_focused = true;
+        }
+    } catch (hresult_error const &e) {
+        SDL_Log("w10m: no text input context: 0x%08x", (unsigned)e.code());
+    }
     return true;
 }
 
 static bool W10M_StopTextInput(SDL_VideoDevice *_this, SDL_Window *window)
 {
     g_text_input = false;
+    try {
+        if (g_edit && g_edit_focused) {
+            g_edit.NotifyFocusLeave();
+            g_edit_focused = false;
+        }
+    } catch (hresult_error const &) {
+    }
     return true;
 }
 
 static bool W10M_HasScreenKeyboardSupport(SDL_VideoDevice *_this)
 {
-    return false;
+    return true;
+}
+
+static void W10M_ShowScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
+{
+    try {
+        InputPane::GetForCurrentView().TryShow();
+    } catch (hresult_error const &e) {
+        SDL_Log("w10m: the keyboard would not show: 0x%08x", (unsigned)e.code());
+    }
+}
+
+static void W10M_HideScreenKeyboard(SDL_VideoDevice *_this, SDL_Window *window)
+{
+    try {
+        InputPane::GetForCurrentView().TryHide();
+    } catch (hresult_error const &) {
+    }
 }
 
 static void W10M_DeleteDevice(SDL_VideoDevice *device)
@@ -850,6 +1006,8 @@ static SDL_VideoDevice *W10M_CreateDevice(void)
     device->StartTextInput = W10M_StartTextInput;
     device->StopTextInput = W10M_StopTextInput;
     device->HasScreenKeyboardSupport = W10M_HasScreenKeyboardSupport;
+    device->ShowScreenKeyboard = W10M_ShowScreenKeyboard;
+    device->HideScreenKeyboard = W10M_HideScreenKeyboard;
 
     device->free = W10M_DeleteDevice;
 
