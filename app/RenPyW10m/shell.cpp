@@ -35,6 +35,7 @@
 extern "C" {
 void init_librenpy(void);
 void SDL_W10M_FinishSuspend(void);
+void SDL_W10M_SetSuspendHook(bool (*hook)(void));
 uint64_t SDL_W10M_LastPumpTicks(void);
 void W10M_PumpEvents(void);
 }
@@ -70,19 +71,27 @@ void Log(const char *fmt, ...)
     fclose(f);
 }
 
-// A crash: its code, where it happened as module+offset (for the linker
-// map / PDB of that module), and the other modules' bases, once.
+// An address as module+offset, for the linker map / PDB of that module.
+std::string Describe(const void *address)
+{
+    HMODULE module = nullptr;
+    wchar_t path[MAX_PATH] = L"?";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)address, &module)) {
+        GetModuleFileNameW(module, path, MAX_PATH);
+    }
+    const wchar_t *name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    char rv[MAX_PATH + 32];
+    snprintf(rv, sizeof(rv), "%ls+0x%lx", name, (unsigned long)((const char *)address - (const char *)module));
+    return rv;
+}
+
+// A crash: its code, where it happened as module+offset, and the registers.
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
 {
     void *address = ep->ExceptionRecord->ExceptionAddress;
-    HMODULE module = nullptr;
-    wchar_t name[MAX_PATH] = L"?";
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)address, &module)) {
-        GetModuleFileNameW(module, name, MAX_PATH);
-    }
-    Log("CRASH 0x%08lx at %p = %ls+0x%lx", ep->ExceptionRecord->ExceptionCode, address, name,
-        (unsigned long)((char *)address - (char *)module));
+    Log("CRASH 0x%08lx at %p = %s", ep->ExceptionRecord->ExceptionCode, address, Describe(address).c_str());
     if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ep->ExceptionRecord->NumberParameters >= 2) {
         Log("      %s address %p", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
             (void *)ep->ExceptionRecord->ExceptionInformation[1]);
@@ -118,6 +127,46 @@ PyObject *W10mFinishSuspend(PyObject *, PyObject *)
     Py_BEGIN_ALLOW_THREADS
     SDL_W10M_FinishSuspend();
     Py_END_ALLOW_THREADS
+    Py_RETURN_NONE;
+}
+
+// What Ren'Py does before a suspension (on_suspend), run from inside the
+// Suspending event (SDL_W10M_SetSuspendHook). Not when the heartbeat
+// dispatched the event: then Ren'Py is somewhere in the middle of its work
+// (loading, most likely), not between two interactions, and gets the
+// background event later, as before.
+PyObject *g_suspend_callback = nullptr;
+bool g_heartbeat_pumping = false;
+
+bool RunSuspendCallback()
+{
+    if (g_heartbeat_pumping || !g_suspend_callback || !Py_IsInitialized()) {
+        return false;
+    }
+
+    PyGILState_STATE gil = PyGILState_Ensure();
+    PyObject *result = PyObject_CallNoArgs(g_suspend_callback);
+    bool ready = result && PyObject_IsTrue(result);
+    if (!result) {
+        PyErr_Print();
+    }
+    Py_XDECREF(result);
+    PyGILState_Release(gil);
+    return ready;
+}
+
+PyObject *W10mOnSuspend(PyObject *, PyObject *args)
+{
+    PyObject *callback;
+    if (!PyArg_ParseTuple(args, "O", &callback)) {
+        return nullptr;
+    }
+    Py_XDECREF(g_suspend_callback);
+    g_suspend_callback = nullptr;
+    if (callback != Py_None) {
+        Py_INCREF(callback);
+        g_suspend_callback = callback;
+    }
     Py_RETURN_NONE;
 }
 
@@ -165,6 +214,8 @@ PyMethodDef g_methods[] = {
     { "import_game", W10mImportGame, METH_NOARGS, "Picks a game's folder and copies it into LocalState\games." },
     { "import_status", W10mImportStatus, METH_NOARGS, "The progress of import_game, as a dict." },
     { "finish_suspend", W10mFinishSuspend, METH_NOARGS, "The game has saved; the phone may suspend it now." },
+    { "on_suspend", W10mOnSuspend, METH_VARARGS,
+      "Sets the callable run when the phone suspends the app; it returns True once the game is saved." },
     { "open_url", W10mOpenUrl, METH_VARARGS, "Opens a URI with the phone's handler for it." },
     { "log", W10mLog, METH_VARARGS, "Writes a line to LocalState\\renpy-w10m.log." },
     { nullptr, nullptr, 0, nullptr },
@@ -199,18 +250,106 @@ std::atomic<bool> g_pump_pending{ false };
 int PumpFromPython(void *)
 {
     g_pump_pending = false;
+    g_heartbeat_pumping = true;
     W10M_PumpEvents();
+    g_heartbeat_pumping = false;
     return 0;
+}
+
+// The main thread (the window's), for the heartbeat to look at when it
+// stops dispatching events altogether: blocked outside the interpreter,
+// where no pending call reaches it.
+HANDLE g_main_thread = nullptr;
+
+typedef DWORD(WINAPI *SuspendThreadFn)(HANDLE);
+typedef BOOL(WINAPI *GetThreadContextFn)(HANDLE, CONTEXT *);
+
+// Where the main thread is, as module+offset of its pc and lr. The two
+// functions are in kernelbase but not declared for the app partition, so
+// they are looked up rather than imported.
+void SampleMainThread(uint64_t stalled)
+{
+    static SuspendThreadFn suspend = nullptr;
+    static GetThreadContextFn get_context = nullptr;
+    static bool looked = false;
+    if (!looked) {
+        looked = true;
+        HMODULE kernelbase = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, L"kernelbase.dll", &kernelbase)) {
+            suspend = (SuspendThreadFn)GetProcAddress(kernelbase, "SuspendThread");
+            get_context = (GetThreadContextFn)GetProcAddress(kernelbase, "GetThreadContext");
+        }
+        if (!suspend || !get_context) {
+            Log("heartbeat: cannot look at the main thread");
+        }
+    }
+    if (!suspend || !get_context || !g_main_thread) {
+        return;
+    }
+
+#if defined(_M_ARM)
+    CONTEXT c = {};
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if (suspend(g_main_thread) == (DWORD)-1) {
+        return;
+    }
+    BOOL ok = get_context(g_main_thread, &c);
+
+    // Callers further up: words on the stack that look like Thumb return
+    // addresses (odd, inside a loaded module). Some are stale, but the
+    // chain of the wait is among them. Read while the thread is still
+    // suspended, so the stack holds still.
+    std::string callers;
+    if (ok) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((void *)c.Sp, &mbi, sizeof(mbi))) {
+            const uintptr_t *p = (const uintptr_t *)c.Sp;
+            const uintptr_t *end = (const uintptr_t *)((char *)mbi.BaseAddress + mbi.RegionSize);
+            int found = 0;
+            for (int i = 0; p < end && i < 8192 && found < 40; p++, i++) {
+                uintptr_t v = *p;
+                HMODULE m;
+                if ((v & 1) && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                                      GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                                  (LPCWSTR)v, &m)) {
+                    callers += " ";
+                    callers += Describe((void *)(v & ~(uintptr_t)1));
+                    found++;
+                }
+            }
+        }
+    }
+    ResumeThread(g_main_thread);
+
+    if (ok) {
+        Log("heartbeat: no events for %llu ms; main thread at %s, from %s", (unsigned long long)stalled,
+            Describe((void *)c.Pc).c_str(), Describe((void *)c.Lr).c_str());
+        Log("heartbeat: on its stack:%s", callers.c_str());
+    }
+#endif
 }
 
 void Heartbeat()
 {
+    int samples = 0;
+    uint64_t last_sample = 0;
+
     while (g_heartbeat) {
         Sleep(100);
-        if (GetTickCount64() - SDL_W10M_LastPumpTicks() > 200 && !g_pump_pending.exchange(true)) {
+        uint64_t now = GetTickCount64();
+        uint64_t stalled = now - SDL_W10M_LastPumpTicks();
+        if (stalled > 200 && !g_pump_pending.exchange(true)) {
             if (Py_AddPendingCall(PumpFromPython, nullptr) != 0) {
                 g_pump_pending = false;
             }
+        }
+
+        // A second without events is a stall worth knowing the place of;
+        // a dozen samples a run at most, half a second apart.
+        if (SDL_W10M_LastPumpTicks() && stalled > 1000 && samples < 12 && now - last_sample >= 500) {
+            samples++;
+            last_sample = now;
+            SampleMainThread(stalled);
         }
     }
 }
@@ -318,6 +457,12 @@ int RenPyMain(int argc, char *argv[])
     PyConfig_Clear(&config);
     Log("Python %s up in %lu ms", Py_GetVersion(), GetTickCount() - t0);
 
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main_thread,
+                    THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
+    Log("main thread %lu", GetCurrentThreadId());
+
+    SDL_W10M_SetSuspendHook(RunSuspendCallback);
+
     g_heartbeat = true;
     std::thread heartbeat(Heartbeat);
 
@@ -328,6 +473,9 @@ int RenPyMain(int argc, char *argv[])
     // call added to an interpreter on its way out crashed the exit.
     g_heartbeat = false;
     heartbeat.join();
+
+    SDL_W10M_SetSuspendHook(nullptr);
+    Py_CLEAR(g_suspend_callback);
 
     if (Py_FinalizeEx() < 0) {
         Log("Python's finalization reported an error");

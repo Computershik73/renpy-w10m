@@ -50,6 +50,15 @@ void W10M_PumpEvents(void);
 // after the background event regardless.
 void SDL_W10M_FinishSuspend(void);
 
+// Called from inside the Suspending event, on the main thread, after the
+// background events have been queued: the application's chance to save
+// before the phone suspends it. Returning true says it has, and the
+// suspension goes ahead at once. It has to be here: Direct3D handles the
+// same event after this, on the same thread, and holds it until the
+// suspension is over -- the queued events reach the application only after
+// a resume.
+void SDL_W10M_SetSuspendHook(bool (*hook)(void));
+
 // When the CoreWindow's events were last dispatched (GetTickCount64), for an
 // application that must make sure they keep being dispatched while it is
 // busy: SDL_PumpEvents is the way to do it, on the main function's thread.

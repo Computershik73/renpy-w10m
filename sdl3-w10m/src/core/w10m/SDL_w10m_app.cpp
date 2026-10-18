@@ -61,6 +61,9 @@ bool g_main_returned = false;
 std::mutex g_suspend_lock;
 SuspendingDeferral g_deferral{ nullptr };
 uint64_t g_suspend_generation = 0;
+
+// The application's own work before a suspension (SDL_W10M_SetSuspendHook).
+bool (*g_suspend_hook)(void) = nullptr;
 const DWORD SUSPEND_WATCHDOG_MS = 3500;
 
 void CompleteSuspend(const char *why)
@@ -88,7 +91,7 @@ struct View : implements<View, IFrameworkView>
         view.Activated({ this, &View::OnActivated });
 
         CoreApplication::Suspending([](IInspectable const &, SuspendingEventArgs const &args) {
-            SDL_Log("w10m: suspending");
+            SDL_Log("w10m: suspending (on thread %lu)", GetCurrentThreadId());
 
             uint64_t generation;
             DWORD wait = SUSPEND_WATCHDOG_MS;
@@ -123,6 +126,15 @@ struct View : implements<View, IFrameworkView>
 
             SDL_OnApplicationWillEnterBackground();
             SDL_OnApplicationDidEnterBackground();
+
+            // The application gets ready here, in the handler, or not at
+            // all: Direct3D has a Suspending handler of its own, after this
+            // one on the same thread -- the application's main thread --
+            // and it waits for the suspension to be over. The background
+            // events above reach the application only after a resume.
+            if (g_suspend_hook && g_suspend_hook()) {
+                CompleteSuspend("the application is ready");
+            }
         });
 
         CoreApplication::Resuming([](IInspectable const &, IInspectable const &) {
@@ -264,6 +276,11 @@ void W10M_PumpEvents(void)
     if (g_window) {
         g_window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
     }
+}
+
+void SDL_W10M_SetSuspendHook(bool (*hook)(void))
+{
+    g_suspend_hook = hook;
 }
 
 int SDL_RunApp(int argc, char *argv[], SDL_main_func mainFunction, void *reserved)

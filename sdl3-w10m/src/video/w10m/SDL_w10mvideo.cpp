@@ -685,7 +685,15 @@ static void W10M_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
 
 static SDL_FullscreenResult W10M_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
 {
-    SetFullscreen(fullscreen != SDL_FULLSCREEN_OP_LEAVE);
+    // The window is the screen and stays full screen. SDL leaves full screen
+    // for a window that is minimized, which is what going to the background
+    // tells it, from inside the Suspending event: that would bring the
+    // status bar back and resize the game on every resume, and asks the
+    // shell for it while the app is being suspended.
+    if (fullscreen == SDL_FULLSCREEN_OP_LEAVE) {
+        return SDL_FULLSCREEN_SUCCEEDED;
+    }
+    SetFullscreen(true);
     return SDL_FULLSCREEN_SUCCEEDED;
 }
 

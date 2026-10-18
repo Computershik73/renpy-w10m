@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 06:40:40 +0400
+Subject: [PATCH] Windows 10 Mobile: save from inside the phone's Suspending
+ event
+
+The app's shell calls Interface.w10m_suspend from inside the Suspending
+event, which it handles on Ren'Py's own thread. Direct3D handles the same
+event after it, on that thread, and holds the thread until the suspension
+is over, so the background event SDL queues reached check_suspend only
+after a resume -- the game was suspended (and maybe ended) unsaved. Now
+the game is saved there, and check_suspend, running after the resume,
+skips the save and the freeing of memory that were done or no longer help.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/core.py | 54 ++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 46 insertions(+), 8 deletions(-)
+
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index 8f3b1bde9..c684fa471 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -642,6 +642,10 @@ class Interface:
+         # Is our audio paused?
+         self.audio_paused = False
+ 
++        # Windows 10 Mobile: the game was saved from inside the phone's
++        # Suspending event (w10m_suspend), and check_suspend need not.
++        self.w10m_saved = False
++
+         # Transition-related:
+ 
+         # A map from layer (or None for the root) to the uninstantiate
+@@ -927,6 +931,11 @@ class Interface:
+ 
+         renpy.main.log_clock("Interface start")
+ 
++        if renpy.uwp:
++            import _renpy_w10m  # type: ignore
++
++            _renpy_w10m.on_suspend(self.w10m_suspend)
++
+         self.started = True
+ 
+         self.set_mode()
+@@ -1927,6 +1936,28 @@ class Interface:
+         renpy.persistent.update(True)
+         renpy.persistent.save_on_quit_MP()
+ 
++    def w10m_suspend(self):
++        """
++        Windows 10 Mobile: called by the app's shell from inside the phone's
++        Suspending event, between two calls Ren'Py makes for events. Direct3D
++        handles that event after the shell, on this same thread, and holds the
++        thread until the suspension is over -- so this is the one chance to
++        save before it, and the background event reaches check_suspend only
++        after a resume. Returns True once saved.
++        """
++
++        try:
++            print("Saving before the phone suspends the app.")
++            renpy.audio.audio.pause_all()
++            self.mobile_save()
++            self.w10m_saved = True
++            return True
++        except Exception:
++            import traceback
++
++            traceback.print_exc()
++            return False
++
+     def mobile_unlink(self):
+         """
+         Delete an unused mobile reload file.
+@@ -1976,14 +2007,20 @@ class Interface:
+         pygame.time.set_timer(REDRAW, 0)
+         pygame.time.set_timer(TIMEEVENT, 0)
+ 
+-        print("Saving.")
++        # On Windows 10 Mobile the game may have been saved before the
++        # suspension (w10m_suspend), and this runs after the resume.
++        w10m_saved = self.w10m_saved
++        self.w10m_saved = False
+ 
+-        try:
+-            self.mobile_save()
+-        except Exception:
+-            import traceback
++        if not w10m_saved:
++            print("Saving.")
+ 
+-            traceback.print_exc()
++            try:
++                self.mobile_save()
++            except Exception:
++                import traceback
++
++                traceback.print_exc()
+ 
+         if renpy.config.quit_on_mobile_background:
+             if renpy.android:
+@@ -1999,9 +2036,10 @@ class Interface:
+ 
+             sys.exit(0)
+ 
+-        print("Freeing memory.")
++        if not w10m_saved:
++            print("Freeing memory.")
+ 
+-        renpy.exports.free_memory()
++            renpy.exports.free_memory()
+ 
+         print("Releasing wakelock.")
+ 
