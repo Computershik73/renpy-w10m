@@ -62,6 +62,9 @@ std::mutex g_suspend_lock;
 SuspendingDeferral g_deferral{ nullptr };
 uint64_t g_suspend_generation = 0;
 
+// When the window's events were last dispatched (SDL_W10M_LastPumpTicks).
+std::atomic<uint64_t> g_last_pump{ 0 };
+
 // The application's own work before a suspension (SDL_W10M_SetSuspendHook).
 bool (*g_suspend_hook)(void) = nullptr;
 const DWORD SUSPEND_WATCHDOG_MS = 3500;
@@ -70,9 +73,13 @@ void CompleteSuspend(const char *why)
 {
     std::lock_guard<std::mutex> lock(g_suspend_lock);
     if (g_deferral) {
-        g_deferral.Complete();
+        try {
+            g_deferral.Complete();
+            SDL_Log("w10m: suspension released (%s)", why);
+        } catch (hresult_error const &e) {
+            SDL_Log("w10m: suspension not released (%s): 0x%08x", why, (unsigned)e.code());
+        }
         g_deferral = nullptr;
-        SDL_Log("w10m: suspension released (%s)", why);
     }
 }
 
@@ -90,58 +97,81 @@ struct View : implements<View, IFrameworkView>
     {
         view.Activated({ this, &View::OnActivated });
 
+        // An exception out of either handler is the end of the app: the
+        // system fails fast on it, past any crash filter and without a word.
         CoreApplication::Suspending([](IInspectable const &, SuspendingEventArgs const &args) {
-            SDL_Log("w10m: suspending (on thread %lu)", GetCurrentThreadId());
-
-            uint64_t generation;
-            DWORD wait = SUSPEND_WATCHDOG_MS;
-            {
-                std::lock_guard<std::mutex> lock(g_suspend_lock);
-                if (g_deferral) {
-                    g_deferral.Complete();
-                }
-                g_deferral = args.SuspendingOperation().GetDeferral();
-                generation = ++g_suspend_generation;
-
-                // The phone's own deadline, less half a second: saving a game
-                // (with its screenshot) takes a few seconds on a phone.
-                auto left = args.SuspendingOperation().Deadline() - winrt::clock::now();
-                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count() - 500;
-                if (ms > 1000 && ms < 30000) {
-                    wait = (DWORD)ms;
-                }
-            }
-            SDL_Log("w10m: the game has %lu ms to get ready", (unsigned long)wait);
-            std::thread([generation, wait]() {
-                Sleep(wait);
-                bool current;
-                {
-                    std::lock_guard<std::mutex> lock(g_suspend_lock);
-                    current = generation == g_suspend_generation;
-                }
-                if (current) {
-                    CompleteSuspend("watchdog");
-                }
-            }).detach();
-
-            SDL_OnApplicationWillEnterBackground();
-            SDL_OnApplicationDidEnterBackground();
-
-            // The application gets ready here, in the handler, or not at
-            // all: Direct3D has a Suspending handler of its own, after this
-            // one on the same thread -- the application's main thread --
-            // and it waits for the suspension to be over. The background
-            // events above reach the application only after a resume.
-            if (g_suspend_hook && g_suspend_hook()) {
-                CompleteSuspend("the application is ready");
+            try {
+                OnSuspending(args);
+            } catch (hresult_error const &e) {
+                SDL_Log("w10m: suspending failed: 0x%08x %ls", (unsigned)e.code(), e.message().c_str());
+            } catch (std::exception const &e) {
+                SDL_Log("w10m: suspending failed: %s", e.what());
             }
         });
 
         CoreApplication::Resuming([](IInspectable const &, IInspectable const &) {
-            SDL_Log("w10m: resuming");
-            SDL_OnApplicationWillEnterForeground();
-            SDL_OnApplicationDidEnterForeground();
+            try {
+                // The time suspended is not a stall of the main thread.
+                g_last_pump.store(GetTickCount64());
+                SDL_Log("w10m: resuming");
+                SDL_OnApplicationWillEnterForeground();
+                SDL_OnApplicationDidEnterForeground();
+            } catch (hresult_error const &e) {
+                SDL_Log("w10m: resuming failed: 0x%08x %ls", (unsigned)e.code(), e.message().c_str());
+            }
         });
+    }
+
+    static void OnSuspending(SuspendingEventArgs const &args)
+    {
+        SDL_Log("w10m: suspending");
+
+        uint64_t generation;
+        DWORD wait = SUSPEND_WATCHDOG_MS;
+        {
+            std::lock_guard<std::mutex> lock(g_suspend_lock);
+            if (g_deferral) {
+                g_deferral.Complete();
+            }
+            g_deferral = args.SuspendingOperation().GetDeferral();
+            generation = ++g_suspend_generation;
+
+            // The phone's own deadline, less half a second: saving a game
+            // (with its screenshot) takes a few seconds on a phone.
+            auto left = args.SuspendingOperation().Deadline() - winrt::clock::now();
+            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count() - 500;
+            if (ms > 1000 && ms < 30000) {
+                wait = (DWORD)ms;
+            }
+        }
+        SDL_Log("w10m: the game has %lu ms to get ready", (unsigned long)wait);
+        std::thread([generation, wait]() {
+            Sleep(wait);
+            bool current;
+            {
+                std::lock_guard<std::mutex> lock(g_suspend_lock);
+                current = generation == g_suspend_generation;
+            }
+            if (current) {
+                CompleteSuspend("watchdog");
+            }
+        }).detach();
+
+        SDL_OnApplicationWillEnterBackground();
+        SDL_OnApplicationDidEnterBackground();
+
+        // The application gets ready here, in the handler, or not at
+        // all: Direct3D has a Suspending handler of its own, after this
+        // one on the same thread -- the application's main thread --
+        // and it waits for the suspension to be over. The background
+        // events above reach the application only after a resume.
+        if (g_suspend_hook) {
+            bool ready = g_suspend_hook();
+            SDL_Log("w10m: suspending: the application %s", ready ? "has saved" : "did not save");
+            if (ready) {
+                CompleteSuspend("the application is ready");
+            }
+        }
     }
 
     void SetWindow(CoreWindow const &window)
@@ -263,19 +293,34 @@ void SDL_W10M_FinishSuspend(void)
     CompleteSuspend("the application is ready");
 }
 
-static std::atomic<uint64_t> g_last_pump{ 0 };
-
 uint64_t SDL_W10M_LastPumpTicks(void)
 {
     return g_last_pump.load();
 }
 
+// Whether the main thread is inside ProcessEvents, dispatching: then a pump
+// is a nested call, which the dispatcher refuses with an exception. It
+// happens when a handler runs the application's code -- the suspend hook,
+// saving the game -- and that code pumps, or the shell's heartbeat pumps for
+// it from a pending call. An exception thrown there would unwind through the
+// interpreter, which cannot survive it (the GIL stayed taken, and the app
+// hung at its next resume).
+static bool g_dispatching = false;
+
 void W10M_PumpEvents(void)
 {
     g_last_pump.store(GetTickCount64());
-    if (g_window) {
-        g_window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+    if (!g_window || g_dispatching) {
+        return;
     }
+
+    g_dispatching = true;
+    try {
+        g_window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+    } catch (hresult_error const &e) {
+        SDL_Log("w10m: dispatching events failed: 0x%08x", (unsigned)e.code());
+    }
+    g_dispatching = false;
 }
 
 void SDL_W10M_SetSuspendHook(bool (*hook)(void))

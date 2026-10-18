@@ -192,6 +192,17 @@ def start_screenshots():
         except Exception as e:
             log("screenshot failed:", repr(e))
 
+    # Testing a suspension and a resume from the PC, where the Device Portal
+    # starts other apps behind this one: while LocalState\leave.txt is there,
+    # the phone's Settings are opened in front of the game every half minute;
+    # launching the app again (tools/phone.py launch) resumes it.
+    leave = os.path.join(LOCAL, "leave.txt")
+    left = [ 0.0 ]
+
+    def go_away():
+        log("leaving for the phone's Settings (leave.txt)")
+        _renpy_w10m.open_url("ms-settings:")
+
     def loop():
         import renpy
 
@@ -199,6 +210,11 @@ def start_screenshots():
         while True:
             time.sleep(interval)
             try:
+                if renpy.display.draw is not None and time.time() - left[0] >= 30 and os.path.exists(leave):
+                    left[0] = time.time()
+                    renpy.exports.invoke_in_main_thread(go_away)
+                    continue
+
                 if renpy.display.draw is not None:
                     renpy.exports.invoke_in_main_thread(take)
             except Exception as e:
