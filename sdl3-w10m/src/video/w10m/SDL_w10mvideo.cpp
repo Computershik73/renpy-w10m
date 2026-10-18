@@ -77,6 +77,11 @@ using winrt::Windows::System::VirtualKey;
 // pixel; 0.5 a quarter of them.
 #define SDL_HINT_W10M_RESOLUTION_SCALE "SDL_W10M_RESOLUTION_SCALE"
 
+// The hint: "warp" to draw with WARP, Direct3D's software rasteriser, even
+// where the GPU would do (to see how a phone whose GPU stops at feature level
+// 9_3 fares, where WARP is the way to OpenGL ES 3).
+#define SDL_HINT_W10M_ANGLE_DEVICE "SDL_W10M_ANGLE_DEVICE"
+
 struct SDL_WindowData
 {
     EGLSurface egl_surface;
@@ -643,6 +648,10 @@ static bool W10M_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Pr
         }
     }
 
+    // The drawable's size, now that the GL library (and with it the
+    // resolution scale) is settled.
+    PixelSize(&window->w, &window->h);
+
     window->internal = data;
     g_window = window;
     W10M_SetSDLWindow(window);
@@ -730,20 +739,58 @@ static bool W10M_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
     };
     const EGLint *attempts[] = { fl10, fl93, warp };
     const char *names[] = { "Direct3D 11, feature level 10+", "Direct3D 11, feature level 9_3", "WARP" };
+    int first = 0;
+
+    // SDL_W10M_ANGLE_DEVICE=warp: the software rasteriser even where the GPU
+    // would do, to see how a 9_3 phone fares.
+    const char *device = SDL_GetHint(SDL_HINT_W10M_ANGLE_DEVICE);
+    if (device && SDL_strcasecmp(device, "warp") == 0) {
+        first = 2;
+    }
+
+    // OpenGL ES 3 is what the application asks for (Ren'Py does): ANGLE
+    // offers it from feature level 10 up, and a GPU that stops at 9_3 -- the
+    // Lumias' -- gives OpenGL ES 2 only. There, WARP, which is feature level
+    // 11 in software, is the way to an ES 3 context at all.
+    bool want_es3 = _this->gl_config.major_version >= 3;
 
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLint major = 0, minor = 0;
-    for (int i = 0; i < 3; i++) {
+    int chosen = -1;
+    for (int i = first; i < 3; i++) {
         display = getPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, attempts[i]);
-        if (display != EGL_NO_DISPLAY && _this->egl_data->eglInitialize(display, &major, &minor) == EGL_TRUE) {
-            SDL_Log("w10m: EGL %d.%d on %s", major, minor, names[i]);
-            break;
+        if (display == EGL_NO_DISPLAY || _this->egl_data->eglInitialize(display, &major, &minor) != EGL_TRUE) {
+            display = EGL_NO_DISPLAY;
+            continue;
         }
-        display = EGL_NO_DISPLAY;
+
+        if (want_es3) {
+            const EGLint es3[] = { EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT_KHR */, EGL_NONE };
+            EGLConfig config;
+            EGLint count = 0;
+            _this->egl_data->eglChooseConfig(display, es3, &config, 1, &count);
+            if (count < 1) {
+                SDL_Log("w10m: %s offers no OpenGL ES 3", names[i]);
+                _this->egl_data->eglTerminate(display);
+                display = EGL_NO_DISPLAY;
+                continue;
+            }
+        }
+
+        SDL_Log("w10m: EGL %d.%d on %s", major, minor, names[i]);
+        chosen = i;
+        break;
     }
 
     if (display == EGL_NO_DISPLAY) {
-        return SDL_SetError("ANGLE could not initialize Direct3D 11");
+        return SDL_SetError("ANGLE could not initialize Direct3D 11%s", want_es3 ? " for OpenGL ES 3" : "");
+    }
+
+    // WARP draws on the CPU: a quarter of the pixels (half the resolution
+    // each way) unless SDL_W10M_RESOLUTION_SCALE says otherwise.
+    if (chosen == 2 && !SDL_GetHint(SDL_HINT_W10M_RESOLUTION_SCALE)) {
+        g_resolution_scale = 0.5f;
+        UpdateDisplayMode();
     }
 
     _this->egl_data->egl_display = display;

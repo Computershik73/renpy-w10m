@@ -92,8 +92,10 @@ fire_and_forget Import()
         picker.ViewMode(PickerViewMode::List);
 
         SetState("picking");
+        Log("folder picker shown");
         StorageFolder folder = co_await picker.PickSingleFolderAsync();
         if (!folder) {
+            Log("no folder picked");
             SetState("cancelled");
             co_return;
         }

@@ -91,6 +91,7 @@ struct View : implements<View, IFrameworkView>
             SDL_Log("w10m: suspending");
 
             uint64_t generation;
+            DWORD wait = SUSPEND_WATCHDOG_MS;
             {
                 std::lock_guard<std::mutex> lock(g_suspend_lock);
                 if (g_deferral) {
@@ -98,9 +99,18 @@ struct View : implements<View, IFrameworkView>
                 }
                 g_deferral = args.SuspendingOperation().GetDeferral();
                 generation = ++g_suspend_generation;
+
+                // The phone's own deadline, less half a second: saving a game
+                // (with its screenshot) takes a few seconds on a phone.
+                auto left = args.SuspendingOperation().Deadline() - winrt::clock::now();
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count() - 500;
+                if (ms > 1000 && ms < 30000) {
+                    wait = (DWORD)ms;
+                }
             }
-            std::thread([generation]() {
-                Sleep(SUSPEND_WATCHDOG_MS);
+            SDL_Log("w10m: the game has %lu ms to get ready", (unsigned long)wait);
+            std::thread([generation, wait]() {
+                Sleep(wait);
                 bool current;
                 {
                     std::lock_guard<std::mutex> lock(g_suspend_lock);

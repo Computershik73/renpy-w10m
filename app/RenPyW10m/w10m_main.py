@@ -55,9 +55,12 @@ class LiveLog:
         self.buffer += s
         if "\n" in self.buffer:
             lines, _, self.buffer = self.buffer.rpartition("\n")
+            # Stamped as renpy-w10m.log is, to read the two side by side.
+            t = time.time()
+            stamp = time.strftime("%H:%M:%S", time.localtime(t)) + ".%03d " % (int(t * 1000) % 1000)
             try:
                 with open(self.path, "a", encoding="utf-8", errors="replace") as f:
-                    f.write(lines + "\n")
+                    f.write("".join(stamp + l + "\n" for l in lines.split("\n")))
             except OSError:
                 pass
         return len(s)
