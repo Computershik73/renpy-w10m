@@ -194,6 +194,27 @@ void Heartbeat()
     }
 }
 
+// w10m_main.run(), which returns the exit status (SystemExit included).
+int RunW10mMain()
+{
+    PyObject *module = PyImport_ImportModule("w10m_main");
+    if (!module) {
+        PyErr_Print();
+        Log("w10m_main would not import; see python.txt");
+        return 1;
+    }
+    PyObject *result = PyObject_CallMethod(module, "run", nullptr);
+    Py_DECREF(module);
+    if (!result) {
+        PyErr_Print();
+        Log("w10m_main.run failed; see python.txt");
+        return 1;
+    }
+    int rv = PyLong_Check(result) ? (int)PyLong_AsLong(result) : 0;
+    Py_DECREF(result);
+    return rv;
+}
+
 bool Check(PyStatus status, const char *what)
 {
     if (PyStatus_Exception(status)) {
@@ -250,8 +271,7 @@ int RenPyMain(int argc, char *argv[])
               Check(PyConfig_SetString(&config, &config.program_name, L"renpy"), "program_name") &&
               Check(PyWideStringList_Append(&config.module_search_paths, lib.c_str()), "path") &&
               Check(PyWideStringList_Append(&config.module_search_paths, (lib + L"\\site-packages").c_str()), "path") &&
-              Check(PyWideStringList_Append(&config.module_search_paths, g_install.c_str()), "path") &&
-              Check(PyConfig_SetString(&config, &config.run_module, L"w10m_main"), "run_module");
+              Check(PyWideStringList_Append(&config.module_search_paths, g_install.c_str()), "path");
     if (!ok) {
         return 1;
     }
@@ -279,11 +299,17 @@ int RenPyMain(int argc, char *argv[])
     g_heartbeat = true;
     std::thread heartbeat(Heartbeat);
 
-    int rv = Py_RunMain();
+    int rv = RunW10mMain();
     Log("Ren'Py returned %d", rv);
 
+    // The heartbeat stops before the interpreter is finalised: a pending
+    // call added to an interpreter on its way out crashed the exit.
     g_heartbeat = false;
     heartbeat.join();
+
+    if (Py_FinalizeEx() < 0) {
+        Log("Python's finalization reported an error");
+    }
     return rv;
 }
 

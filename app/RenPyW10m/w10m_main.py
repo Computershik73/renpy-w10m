@@ -9,9 +9,11 @@ scripts -- compiled .rpyc files, the bytecode cache, the shader cache -- so
 renpy/common and the games that come with the package are copied into
 LocalState, once per package version, and run from there.
 
-Which game: LocalState\\game.txt, when it exists, holds the path of a game's
-base directory (the one with game/ in it); otherwise the first game under
-LocalState\\games, which is where the bundled ones are copied to.
+Which game: the launcher (app/launcher, copied to LocalState\\launcher), a
+small Ren'Py game that lists the games on the phone and starts the one
+tapped in this same process (renpy/bootstrap.py). For testing, the
+environment can name a game to start instead (RENPY_W10M_GAME), and set
+through files in LocalState named env.NAME=value (see main).
 """
 
 import os
@@ -28,6 +30,51 @@ VERSION = _renpy_w10m.package_version
 
 def log(*args):
     _renpy_w10m.log("w10m_main: " + " ".join(str(a) for a in args))
+
+
+class LiveLog:
+    """
+    sys.stdout and sys.stderr, and through RENPY_LOG_TO_STDOUT Ren'Py's own
+    log: LocalState\\log.txt, opened, appended to and closed for every line.
+    Ren'Py keeps its log.txt open for writing, and the Device Portal hands
+    over no file that is, so this one can be read while the game runs.
+    """
+
+    encoding = "utf-8"
+    errors = "replace"
+
+    def __init__(self, path):
+        self.path = path
+        self.buffer = ""
+        with open(path, "w", encoding="utf-8"):
+            pass
+
+    def write(self, s):
+        if not isinstance(s, str):
+            s = str(s, "utf-8", "replace")
+        self.buffer += s
+        if "\n" in self.buffer:
+            lines, _, self.buffer = self.buffer.rpartition("\n")
+            try:
+                with open(self.path, "a", encoding="utf-8", errors="replace") as f:
+                    f.write(lines + "\n")
+            except OSError:
+                pass
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+    def writable(self):
+        return True
+
+    def fileno(self):
+        import io
+
+        raise io.UnsupportedOperation("fileno")
 
 
 def sync(src, dst):
@@ -66,23 +113,17 @@ def is_game(path):
     return os.path.isdir(os.path.join(path, "game"))
 
 
-def choose_game():
-    chosen = os.path.join(LOCAL, "game.txt")
-    if os.path.exists(chosen):
-        with open(chosen, encoding="utf-8") as f:
-            path = f.read().strip()
+def choose_game(launcher):
+    # Testing: RENPY_W10M_GAME (a directory under LocalState\games, or a
+    # path) starts that game instead of the launcher.
+    chosen = os.environ.get("RENPY_W10M_GAME")
+    if chosen:
+        path = os.path.join(LOCAL, "games", chosen)
         if is_game(path):
             return path
-        log(f"game.txt names {path!r}, which has no game directory")
+        log(f"RENPY_W10M_GAME names {chosen!r}, which has no game directory")
 
-    games = os.path.join(LOCAL, "games")
-    if os.path.isdir(games):
-        for name in sorted(os.listdir(games)):
-            path = os.path.join(games, name)
-            if is_game(path):
-                return path
-
-    return None
+    return launcher
 
 
 def start_screenshots():
@@ -123,13 +164,16 @@ def start_screenshots():
     def loop():
         import renpy
 
+        complained = False
         while True:
             time.sleep(interval)
             try:
                 if renpy.display.draw is not None:
                     renpy.exports.invoke_in_main_thread(take)
-            except Exception:
-                pass
+            except Exception as e:
+                if not complained:
+                    log("screenshot request failed:", repr(e))
+                    complained = True
 
     threading.Thread(target=loop, daemon=True, name="w10m-screenshots").start()
     log(f"screenshots every {interval} s")
@@ -137,6 +181,21 @@ def start_screenshots():
 
 def main():
     log("starting, package", VERSION)
+
+    sys.stdout = sys.stderr = LiveLog(os.path.join(LOCAL, "log.txt"))
+    os.environ["RENPY_LOG_TO_STDOUT"] = "1"
+
+    # Debugging: a file in LocalState named env.NAME=value puts NAME=value in
+    # the environment (env.RENPY_DEBUG_IMAGE_CACHE=1,
+    # env.RENPY_W10M_TEST_START=the_question). The name, not the contents:
+    # the app may not read what the Device Portal uploads, only see it.
+    names = os.listdir(LOCAL)
+    log("LocalState:", " ".join(sorted(names)))
+    for fn in names:
+        if fn.startswith("env.") and "=" in fn:
+            name, _, value = fn[4:].partition("=")
+            os.environ[name] = value
+            log(f"env {name}={value}")
 
     start_screenshots()
 
@@ -157,10 +216,11 @@ def main():
         for name in os.listdir(bundled):
             sync(os.path.join(bundled, name), os.path.join(LOCAL, "games", name))
 
-    basedir = choose_game()
-    if basedir is None:
-        log("no game to run")
-        return 1
+    launcher = os.path.join(LOCAL, "launcher")
+    sync(os.path.join(INSTALL, "launcher"), launcher)
+    os.environ["RENPY_W10M_LAUNCHER"] = launcher
+
+    basedir = choose_game(launcher)
 
     log("game", basedir)
 
@@ -185,6 +245,22 @@ def main():
         log("Ren'Py failed:\n" + traceback.format_exc())
         raise
     return 0
+
+
+def run():
+    """
+    What the shell calls: main(), with the status Ren'Py exits with as the
+    return value rather than as SystemExit, which the shell could only print.
+    """
+
+    try:
+        return main() or 0
+    except SystemExit as e:
+        if e.code is None:
+            return 0
+        if isinstance(e.code, int):
+            return e.code
+        return 1
 
 
 if __name__ == "__main__":

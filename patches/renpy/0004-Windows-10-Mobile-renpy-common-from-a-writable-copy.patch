@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 04:16:56 +0400
-Subject: [PATCH 4/4] Windows 10 Mobile: renpy/common from a writable copy
+Subject: [PATCH 4/7] Windows 10 Mobile: renpy/common from a writable copy
 
 The package's own renpy/common is read-only, so the .rpyc files of the
 common scripts could never be written, and every launch would compile

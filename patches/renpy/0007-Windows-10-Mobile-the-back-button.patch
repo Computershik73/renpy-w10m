@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 05:27:28 +0400
+Subject: [PATCH 7/7] Windows 10 Mobile: the back button
+
+It rolls back in a game, as on Android, closes a game menu, and at the
+main menu leaves the game -- for the app's launcher, which the same button
+leaves for the phone's start screen.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00w10m.rpy | 43 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+ create mode 100644 renpy/common/00w10m.rpy
+
+diff --git a/renpy/common/00w10m.rpy b/renpy/common/00w10m.rpy
+new file mode 100644
+index 000000000..f9860b84d
+--- /dev/null
++++ b/renpy/common/00w10m.rpy
+@@ -0,0 +1,43 @@
++# Copyright 2004-2026 Tom Rothamel <pytom@bishoujo.us>
++#
++# Permission is hereby granted, free of charge, to any person
++# obtaining a copy of this software and associated documentation files
++# (the "Software"), to deal in the Software without restriction,
++# including without limitation the rights to use, copy, modify, merge,
++# publish, distribute, sublicense, and/or sell copies of the Software,
++# and to permit persons to whom the Software is furnished to do so,
++# subject to the following conditions:
++#
++# The above copyright notice and this permission notice shall be
++# included in all copies or substantial portions of the Software.
++#
++# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++
++# Windows 10 Mobile: the phone's back button, as a phone's user expects it.
++# In a game it rolls back, as on Android; in a game menu it closes the menu;
++# at the main menu it leaves the game (for the launcher of the app, which
++# the same button leaves for the phone's start screen).
++
++init -1099 python:
++
++    if renpy.uwp:
++
++        def _w10m_back():
++            if main_menu:
++                renpy.quit()
++            elif renpy.context()._menu:
++                renpy.run(Return())
++            else:
++                renpy.rollback()
++
++        if "K_AC_BACK" in config.keymap["rollback"]:
++            config.keymap["rollback"].remove("K_AC_BACK")
++
++        config.keymap["w10m_back"] = [ "K_AC_BACK" ]
++        config.underlay.append(renpy.Keymap(w10m_back=_w10m_back))

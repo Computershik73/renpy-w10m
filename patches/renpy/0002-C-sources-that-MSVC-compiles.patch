@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 04:14:31 +0400
-Subject: [PATCH 2/4] C sources that MSVC compiles
+Subject: [PATCH 2/7] C sources that MSVC compiles
 
 Ren'Py's C was written for GCC and clang. For Windows 10 Mobile it is
 compiled by MSVC for ARM, which has no variable-length arrays and no

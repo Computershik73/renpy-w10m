@@ -6,6 +6,9 @@
     py tools/phone.py ls [FOLDER]           list LocalState (or a folder under the app's data)
     py tools/phone.py get NAME... [--dir D] fetch files from LocalState (readable while it runs)
     py tools/phone.py put FILE [FOLDER]     upload a file into LocalState (or a folder under it)
+    py tools/phone.py rm NAME...            delete files from LocalState
+    py tools/phone.py flag env.NAME=value   an empty file of that name in LocalState: the app
+                                            reads such names into its environment (w10m_main)
     py tools/phone.py logs [--dir D]        fetch renpy-w10m.log, log.txt, traceback.txt, errors.txt
     py tools/phone.py mem [--watch SEC]     the app's memory and the phone's
     py tools/phone.py version               the installed package
@@ -295,6 +298,42 @@ def cmd_put(a):
     print(f"{name}: {len(payload)} bytes -> {_folder(a.folder)}")
 
 
+def cmd_rm(a):
+    p = package()
+    csrf()
+    for name in a.names:
+        folder, _, base = name.replace("/", chr(92)).rpartition(chr(92))
+        try:
+            request(
+                "/api/filesystem/apps/file",
+                method="DELETE",
+                knownfolderid="LocalAppData",
+                packagefullname=p["PackageFullName"],
+                filename=base,
+                path=_folder(folder or "LocalState"),
+            ).close()
+            print("removed", name)
+        except urllib.error.HTTPError as e:
+            print(f"{name}: HTTP {e.code}")
+
+
+def cmd_flag(a):
+    """
+    A file in LocalState whose name is the setting (env.NAME=value): the app
+    may see what the portal uploads, but not read it.
+    """
+
+    import tempfile
+
+    p = package()
+    with tempfile.TemporaryDirectory() as d:
+        for flag in a.flags:
+            path = os.path.join(d, flag)
+            open(path, "wb").close()
+            a2 = argparse.Namespace(file=path, folder=None)
+            cmd_put(a2)
+
+
 def mb(v):
     return v / 2**20
 
@@ -348,6 +387,10 @@ def main():
     p = sub.add_parser("put")
     p.add_argument("file")
     p.add_argument("folder", nargs="?")
+    p = sub.add_parser("rm")
+    p.add_argument("names", nargs="+")
+    p = sub.add_parser("flag")
+    p.add_argument("flags", nargs="+", help="file names, e.g. env.RENPY_W10M_GAME=the_question")
     p = sub.add_parser("logs")
     p.add_argument("--dir")
     p = sub.add_parser("mem")
@@ -368,6 +411,8 @@ def main():
         "put": cmd_put,
         "logs": cmd_logs,
         "mem": cmd_mem,
+        "rm": cmd_rm,
+        "flag": cmd_flag,
     }
     sys.exit(handlers[a.cmd](a) or 0)
 

@@ -104,6 +104,8 @@ def build():
             extra.unlink()
     stdlib.compile_tree(here, stage, exclude_dirs={"__pycache__"}, exclude_files=set())
 
+    copy_tree(here.parent / "launcher", stage / "launcher", skip_ext=(".rpyc", ".rpymc", ".bak"))
+
     for g in games(renpy):
         n = copy_tree(g, stage / "games" / g.name, skip_ext=(".rpyc", ".rpymc", ".bak"))
         msvc.say(f"    game {g.name}: {n} file(s)")

@@ -218,13 +218,19 @@ void UpdateDisplayMode()
     }
 
     SDL_VideoDisplay *display = device->displays[0];
-    SDL_DisplayMode mode;
-    SDL_zero(mode);
-    mode.format = SDL_PIXELFORMAT_ARGB8888;
-    PixelSize(&mode.w, &mode.h);
-    mode.refresh_rate = 60.0f;
-    SDL_SetDesktopDisplayMode(display, &mode);
-    SDL_SetCurrentDisplayMode(display, &mode);
+
+    // SDL keeps the pointer it is given for the current mode, so the mode
+    // lives here, not on the stack. (The desktop mode is copied, and only
+    // while no window is fullscreen -- which ours always is.)
+    static SDL_DisplayMode current;
+    SDL_zero(current);
+    current.displayID = display->id;
+    current.format = SDL_PIXELFORMAT_ARGB8888;
+    PixelSize(&current.w, &current.h);
+    current.pixel_density = 1.0f;
+    current.refresh_rate = 60.0f;
+    SDL_SetDesktopDisplayMode(display, &current);
+    SDL_SetCurrentDisplayMode(display, &current);
 
     SDL_DisplayOrientation orientation = CurrentOrientation();
     if (orientation != display->current_orientation) {
@@ -402,7 +408,9 @@ void OnPointer(PointerEventArgs const &args, SDL_EventType kind)
         return;
     }
 
-    if (!SDL_AddTouch(TOUCH_ID, SDL_TOUCH_DEVICE_DIRECT, "touch")) {
+    // The device's index, or -1: the first device is index 0, which is not a
+    // failure. (Taken for one, it dropped every touch.)
+    if (SDL_AddTouch(TOUCH_ID, SDL_TOUCH_DEVICE_DIRECT, "touch") < 0) {
         return;
     }
 
@@ -418,9 +426,16 @@ void OnPointer(PointerEventArgs const &args, SDL_EventType kind)
     SDL_FingerID finger = (SDL_FingerID)pt.PointerId() + 1;
 
     switch (kind) {
-    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_DOWN: {
+        // The first few, so a log shows that touch arrives at all.
+        static int logged = 0;
+        if (logged < 5) {
+            logged++;
+            SDL_Log("w10m: touch down at %.3f, %.3f", x, y);
+        }
         SDL_SendTouch(0, TOUCH_ID, finger, g_window, SDL_EVENT_FINGER_DOWN, x, y, pressure);
         break;
+    }
     case SDL_EVENT_FINGER_MOTION:
         if (pt.IsInContact()) {
             SDL_SendTouchMotion(0, TOUCH_ID, finger, g_window, x, y, pressure);

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 04:56:52 +0400
+Subject: [PATCH 5/7] Windows 10 Mobile: one app, every game
+
+The app's launcher (a small Ren'Py game of renpy-w10m's) starts a game by
+naming its base directory in RENPY_W10M_SWITCH_GAME and restarting Ren'Py
+in this same process, the way an utter restart reloads it. When that game
+quits, Ren'Py goes back to the launcher (RENPY_W10M_LAUNCHER), and quitting
+the launcher ends the app.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/bootstrap.py | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/renpy/bootstrap.py b/renpy/bootstrap.py
+index 6585fe1f4..2581ff5e9 100644
+--- a/renpy/bootstrap.py
++++ b/renpy/bootstrap.py
+@@ -358,6 +358,12 @@ def bootstrap(renpy_base: str):
+         while exit_status is None:
+             exit_status = 1
+ 
++            # Windows 10 Mobile: one app runs every game. Its launcher picks
++            # one and restarts Ren'Py in this same process to start it, as an
++            # utter restart does.
++            if renpy.uwp and os.environ.get("RENPY_W10M_SWITCH_GAME"):
++                original_basedir = os.environ.pop("RENPY_W10M_SWITCH_GAME")
++
+             try:
+                 # Potentially use an alternate base directory.
+                 try:
+@@ -399,6 +405,14 @@ def bootstrap(renpy_base: str):
+                 if e.relaunch:
+                     relaunch()
+ 
++                # Windows 10 Mobile: a game the launcher started goes back to
++                # the launcher when it quits; the launcher quits the app.
++                launcher = os.environ.get("RENPY_W10M_LAUNCHER")
++                if renpy.uwp and launcher and os.path.normcase(basedir) != os.path.normcase(launcher):
++                    os.environ["RENPY_W10M_SWITCH_GAME"] = launcher
++                    renpy.reload_all()
++                    exit_status = None
++
+             except renpy.game.ParseErrorException:
+                 pass
+ 

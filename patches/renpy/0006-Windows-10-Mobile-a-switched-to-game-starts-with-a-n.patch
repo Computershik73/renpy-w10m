@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 18 Oct 2026 05:15:03 +0400
+Subject: [PATCH 6/7] Windows 10 Mobile: a switched-to game starts with a new
+ window
+
+The window and GL context of the launcher were kept for the game it
+started, and that game's main menu came up without its images (the game's
+own scenes had theirs). The display is shut down at the switch, so the
+game starts as it would on a fresh launch.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/bootstrap.py | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/renpy/bootstrap.py b/renpy/bootstrap.py
+index 2581ff5e9..9b18a7d90 100644
+--- a/renpy/bootstrap.py
++++ b/renpy/bootstrap.py
+@@ -364,6 +364,11 @@ def bootstrap(renpy_base: str):
+             if renpy.uwp and os.environ.get("RENPY_W10M_SWITCH_GAME"):
+                 original_basedir = os.environ.pop("RENPY_W10M_SWITCH_GAME")
+ 
++                # The next game gets a window and a GL context of its own, as
++                # at a fresh start. Kept from the previous game, they left the
++                # new main menu without its images.
++                renpy.pygame.display.quit()
++
+             try:
+                 # Potentially use an alternate base directory.
+                 try:
