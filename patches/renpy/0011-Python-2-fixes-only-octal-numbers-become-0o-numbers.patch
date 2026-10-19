@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Mon, 19 Oct 2026 05:20:51 +0400
+Subject: [PATCH] Python 2 fixes: only octal numbers become 0o numbers
+
+fix_octal_numbers rewrote every NUMBER token that starts with a zero, so
+(0.5, 045) -- a Python 2 octal next to a float, in Everlasting Summer's
+ATL -- came out as (0o.5, 0o45), which doesn't compile either, and the
+original error stood. Now only a zero followed by digits is rewritten;
+0.5, 0e3, 0x1F and 0j are left as they are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/compat/fixes.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/renpy/compat/fixes.py b/renpy/compat/fixes.py
+index 37f485d28..192123fe9 100644
+--- a/renpy/compat/fixes.py
++++ b/renpy/compat/fixes.py
+@@ -26,9 +26,15 @@ from typing import Iterator
+ import tokenize
+ import token
+ import io
++import re
+ import ast
+ 
+ 
++# A Python 2 octal number: a zero, then digits only. (0.5, 0e3, 0x1F and 0j
++# start with a zero too, and are the same number in Python 3.)
++PY2_OCTAL = re.compile(r"0[0-9]+")
++
++
+ def fix_octal_numbers(tokens: Iterator[tokenize.TokenInfo]):
+     """
+     This fixes python-2 style octal numbers. Tokenize reports this
+@@ -36,7 +42,7 @@ def fix_octal_numbers(tokens: Iterator[tokenize.TokenInfo]):
+     """
+ 
+     for t in tokens:
+-        if t.type == token.NUMBER and t.string != "0" and t.string.startswith("0"):
++        if t.type == token.NUMBER and PY2_OCTAL.fullmatch(t.string):
+             yield tokenize.TokenInfo(token.NUMBER, f"0o{t.string[1:]}", t.start, t.end, t.line)
+         else:
+             yield t

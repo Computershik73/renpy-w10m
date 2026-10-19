@@ -167,20 +167,33 @@ def cmd_install(a):
             sys.exit(f"no {PACKAGE_PREFIX}*_ARM.appx in {OUT}")
         appx = max(candidates, key=os.path.getmtime)
     print(f"installing {os.path.basename(appx)} on {PORTAL}")
-    if _usb():
-        verb = "update" if package(required=False) else "install"
-        r = subprocess.run(
-            [winappdeploycmd(), verb, "-file", appx, "-ip", "127.0.0.1"], capture_output=True, text=True
-        )
-        text = (r.stdout + r.stderr).strip()
+    # The portal first: 760 MB in 25 s over USB, where WinAppDeployCmd copied
+    # for minutes and was refused (E_ACCESSDENIED) at the end.
+    code = 1
+    try:
+        code = install_through_portal(appx)
+    except OSError as e:
+        print("the portal would not take it:", e)
+    if code and _usb():
+        # WinAppDeployCmd talks to the phone's deployment service, not to the
+        # portal, so this works while the portal doesn't: update, and install
+        # if there is nothing to update.
+        for verb in ("update", "install"):
+            r = subprocess.run(
+                [winappdeploycmd(), verb, "-file", appx, "-ip", "127.0.0.1"], capture_output=True, text=True
+            )
+            text = (r.stdout + r.stderr).strip()
+            code = r.returncode
+            if code == 0:
+                break
         print(text.splitlines()[-1] if text else "")
-        code = r.returncode
         if code:
             print(text)
-    else:
-        code = install_through_portal(appx)
-    p = package(required=False)
-    print("now on the phone:", p["PackageFullName"] if p else "nothing")
+    try:
+        p = package(required=False)
+        print("now on the phone:", p["PackageFullName"] if p else "nothing")
+    except OSError as e:
+        print("the portal does not answer:", e)
     return code
 
 

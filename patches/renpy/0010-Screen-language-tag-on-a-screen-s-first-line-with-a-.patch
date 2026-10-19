@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Mon, 19 Oct 2026 05:09:38 +0400
+Subject: [PATCH] Screen language: tag on a screen's first line, with a block
+ after it
+
+"screen main_menu tag menu:" -- keyword arguments on the screen
+statement's line, then its block -- was refused with "the preceding tag
+statement does not expect a block": the tag keyword asked for no block
+wherever it appeared, where the others do so only off the first line.
+Ren'Py 6 and 7 games (decompiled ones, too: unrpyc writes screens so)
+stopped there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/sl2/slparser.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/renpy/sl2/slparser.py b/renpy/sl2/slparser.py
+index 1de3ce53f..dcf4af97c 100644
+--- a/renpy/sl2/slparser.py
++++ b/renpy/sl2/slparser.py
+@@ -367,7 +367,12 @@ class Parser(object):
+                     l.error("the tag keyword argument appears more than once in a %s statement." % (self.name,))
+ 
+                 target.tag = l.require(l.word)
+-                l.expect_noblock(name)
++
++                # As for the other keyword arguments: on the first line
++                # (screen main_menu tag menu:), the block that follows is the
++                # screen's.
++                if not first_line:
++                    l.expect_noblock(name)
+                 return True
+ 
+             if self.variable:

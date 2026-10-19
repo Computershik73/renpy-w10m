@@ -95,6 +95,13 @@ def sync(src, dst):
     except OSError:
         pass
 
+    # A bundled game that replaces an older copy rather than adding to it
+    # (other files, not only newer ones) has .renpy-w10m-clean in it: the
+    # old copy, with what Ren'Py made there, goes first.
+    if os.path.exists(os.path.join(src, ".renpy-w10m-clean")) and os.path.isdir(dst):
+        shutil.rmtree(dst, ignore_errors=True)
+        log(f"removed the old copy {dst}")
+
     start = time.time()
     count = 0
     for dirpath, dirnames, filenames in os.walk(src):

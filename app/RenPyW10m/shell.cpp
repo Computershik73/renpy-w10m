@@ -17,6 +17,7 @@
 #include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.h>
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_NOIMPL
@@ -102,6 +103,45 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
         c->R2, c->R3);
 #endif
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The phone ends an app that goes over its memory limit without a word to
+// it or to any log, so the limit is written down, and the usage each time it
+// climbs a level (medium, high, over the limit).
+const char *MemoryLevel(winrt::Windows::System::AppMemoryUsageLevel level)
+{
+    using winrt::Windows::System::AppMemoryUsageLevel;
+    switch (level) {
+    case AppMemoryUsageLevel::Low:
+        return "low";
+    case AppMemoryUsageLevel::Medium:
+        return "medium";
+    case AppMemoryUsageLevel::High:
+        return "high";
+    case AppMemoryUsageLevel::OverLimit:
+        return "OVER THE LIMIT";
+    }
+    return "?";
+}
+
+void WatchMemory()
+{
+    using winrt::Windows::System::AppMemoryUsageLimitChangingEventArgs;
+    using winrt::Windows::System::MemoryManager;
+
+    try {
+        Log("memory: limit %llu MB, using %llu MB", MemoryManager::AppMemoryUsageLimit() >> 20,
+            MemoryManager::AppMemoryUsage() >> 20);
+        MemoryManager::AppMemoryUsageIncreased([](auto const &, auto const &) {
+            Log("memory: %s, using %llu MB of %llu MB", MemoryLevel(MemoryManager::AppMemoryUsageLevel()),
+                MemoryManager::AppMemoryUsage() >> 20, MemoryManager::AppMemoryUsageLimit() >> 20);
+        });
+        MemoryManager::AppMemoryUsageLimitChanging([](auto const &, AppMemoryUsageLimitChangingEventArgs const &args) {
+            Log("memory: the limit goes from %llu MB to %llu MB", args.OldLimit() >> 20, args.NewLimit() >> 20);
+        });
+    } catch (winrt::hresult_error const &e) {
+        Log("memory: no MemoryManager (0x%08x)", (unsigned)e.code());
+    }
 }
 
 void SDLCALL SdlLog(void *, int category, SDL_LogPriority priority, const char *message)
@@ -504,6 +544,8 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     Log("Ren'Py for Windows 10 Mobile, package %s", g_version.c_str());
     Log("install %ls", g_install.c_str());
     Log("local   %ls", g_local.c_str());
+
+    WatchMemory();
 
     static char *argv[] = { (char *)"renpy", nullptr };
     int rv = SDL_RunApp(1, argv, RenPyMain, nullptr);
