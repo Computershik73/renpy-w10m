@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Mon, 19 Oct 2026 06:27:07 +0400
+Subject: [PATCH] Touch reaches the nearest button within config.touch_reach
+
+Games made for a PC have buttons sized for a mouse pointer. Everlasting
+Summer's dialogue box controls (history, hide, save, menu, load, skip)
+are 50 px of a 1920x1080 screen: 3.4 mm on a 6-inch phone, which a
+fingertip misses -- the touch went to the dialogue and advanced it.
+
+config.touch_reach (None by default: no change) is a fraction of the
+screen's height. A touch that nothing focusable is under focuses the
+focusable whose rectangle is nearest, within that distance, provided a
+touch at its own centre would focus it (so nothing under a modal screen
+or under something else). On Windows 10 Mobile it is 0.04, about 3 mm on
+a 6-inch screen. The first 20 such touches are logged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00w10m.rpy |  6 +++++
+ renpy/config.py         |  5 ++++
+ renpy/display/focus.py  | 57 +++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 68 insertions(+)
+
+diff --git a/renpy/common/00w10m.rpy b/renpy/common/00w10m.rpy
+index f9860b84d..4437f3173 100644
+--- a/renpy/common/00w10m.rpy
++++ b/renpy/common/00w10m.rpy
+@@ -41,3 +41,9 @@ init -1099 python:
+ 
+         config.keymap["w10m_back"] = [ "K_AC_BACK" ]
+         config.underlay.append(renpy.Keymap(w10m_back=_w10m_back))
++
++        # Games made for a PC have buttons sized for a mouse pointer: some
++        # are 3 mm across on a phone's screen. A touch that misses every
++        # button takes the nearest one within 4% of the screen's height
++        # (3 mm on a 6-inch phone).
++        config.touch_reach = 0.04
+diff --git a/renpy/config.py b/renpy/config.py
+index 33cabb60a..ef5ee2176 100644
+--- a/renpy/config.py
++++ b/renpy/config.py
+@@ -360,6 +360,11 @@ reject_backslash = True
+ # Hide the mouse.
+ mouse_hide_time = 30
+ 
++# A touch that nothing focusable is under focuses the nearest button within
++# this distance, as a fraction of the screen's height (None for not at all):
++# buttons made for a mouse pointer can be smaller than a fingertip's aim.
++touch_reach = None
++
+ # Called when we can't load an image.
+ missing_image_callback = None
+ 
+diff --git a/renpy/display/focus.py b/renpy/display/focus.py
+index 19193683a..b035f7fd4 100644
+--- a/renpy/display/focus.py
++++ b/renpy/display/focus.py
+@@ -671,6 +671,60 @@ def force_focus(d, arg=None):
+     return d.focus(default=False)
+ 
+ 
++def within_reach(x, y):
++    """
++    For a touch at (x, y) that nothing focusable is under: the focusable
++    whose rectangle is nearest, if it is within config.touch_reach (a
++    fraction of the screen's height), and is what a touch at its own centre
++    would focus -- so nothing under a modal screen, or under something
++    else, is reached. A button drawn for a mouse pointer can be a few
++    millimetres across on a phone, smaller than a fingertip's aim.
++    """
++
++    reach = renpy.config.touch_reach
++
++    if not reach:
++        return None
++
++    best = None
++    best_distance = reach * renpy.config.screen_height
++
++    for f in focus_list:
++        if f.x is None or f.w is None:
++            continue
++
++        dx = max(f.x - x, 0, x - (f.x + f.w))
++        dy = max(f.y - y, 0, y - (f.y + f.h))
++        distance = (dx * dx + dy * dy) ** 0.5
++
++        if distance >= best_distance:
++            continue
++
++        try:
++            at = renpy.display.render.focus_at_point(f.x + f.w / 2, f.y + f.h / 2)
++        except renpy.display.layout.IgnoreLayers:
++            continue
++
++        if at is None or at.widget is not f.widget or at.arg != f.arg:
++            continue
++
++        best = at
++        best_distance = distance
++
++    global reach_logged
++
++    if best is not None and reach_logged < 20:
++        reach_logged += 1
++        renpy.display.log.write(
++            "Touch at (%d, %d) reached %r, %.0f px away.", x, y, best.widget, best_distance)
++
++    return best
++
++
++# How many touches within_reach has written to the log (the first 20).
++reach_logged = 0
++
++
+ def mouse_handler(ev, x, y, default=False):
+     """
+     Handle mouse events, to see if they change the focus.
+@@ -695,6 +749,9 @@ def mouse_handler(ev, x, y, default=False):
+     except renpy.display.layout.IgnoreLayers:
+         new_focus = None
+ 
++    if new_focus is None and ev is not None and getattr(ev, "touch", False):
++        new_focus = within_reach(x, y)
++
+     if new_focus is None:
+         new_focus = global_focus
+ 

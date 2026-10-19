@@ -210,6 +210,46 @@ def start_screenshots():
         log("leaving for the phone's Settings (leave.txt)")
         _renpy_w10m.open_url("ms-settings:")
 
+    # Testing touch from the PC: an empty file in LocalState named
+    #
+    #     do.tap=X,Y              a tap at X,Y (fractions of the screen)
+    #     do.swipe=X0,Y0,X1,Y1    a finger drawn from X0,Y0 to X1,Y1
+    #
+    # is done once while it is there (removed and made again, it is done
+    # again). The touches go into SDL as the screen's do, from this thread
+    # -- as Android's come from its Java thread -- which also wakes Ren'Py.
+    done = set()
+
+    def touch_actions():
+        names = {n for n in os.listdir(LOCAL) if n.startswith("do.")}
+        done.intersection_update(names)
+
+        for name in sorted(names - done):
+            done.add(name)
+            kind, _, args = name[3:].partition("=")
+            try:
+                v = [float(a) for a in args.split(",")]
+            except ValueError:
+                v = [ ]
+
+            if kind == "tap" and len(v) == 2:
+                log("test: tap at", v)
+                _renpy_w10m.inject_touch(0, v[0], v[1])
+                time.sleep(0.08)
+                _renpy_w10m.inject_touch(2, v[0], v[1])
+
+            elif kind == "swipe" and len(v) == 4:
+                log("test: swipe from", v[:2], "to", v[2:])
+                _renpy_w10m.inject_touch(0, v[0], v[1])
+                for i in range(1, 11):
+                    time.sleep(0.02)
+                    t = i / 10
+                    _renpy_w10m.inject_touch(1, v[0] + (v[2] - v[0]) * t, v[1] + (v[3] - v[1]) * t)
+                _renpy_w10m.inject_touch(2, v[2], v[3])
+
+            else:
+                log("test: not understood:", name)
+
     def loop():
         import renpy
 
@@ -217,6 +257,9 @@ def start_screenshots():
         while True:
             time.sleep(interval)
             try:
+                if renpy.display.draw is not None:
+                    touch_actions()
+
                 if renpy.display.draw is not None and time.time() - left[0] >= 30 and os.path.exists(leave):
                     left[0] = time.time()
                     renpy.exports.invoke_in_main_thread(go_away)

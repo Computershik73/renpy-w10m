@@ -37,6 +37,7 @@ extern "C" {
 void init_librenpy(void);
 void SDL_W10M_FinishSuspend(void);
 void SDL_W10M_SetSuspendHook(bool (*hook)(void));
+void SDL_W10M_InjectTouch(int phase, float x, float y);
 uint64_t SDL_W10M_LastPumpTicks(void);
 void W10M_PumpEvents(void);
 }
@@ -210,6 +211,17 @@ PyObject *W10mOnSuspend(PyObject *, PyObject *args)
     Py_RETURN_NONE;
 }
 
+PyObject *W10mInjectTouch(PyObject *, PyObject *args)
+{
+    int phase;
+    float x, y;
+    if (!PyArg_ParseTuple(args, "iff", &phase, &x, &y)) {
+        return nullptr;
+    }
+    SDL_W10M_InjectTouch(phase, x, y);
+    Py_RETURN_NONE;
+}
+
 PyObject *W10mOpenUrl(PyObject *, PyObject *args)
 {
     const char *url;
@@ -257,6 +269,8 @@ PyMethodDef g_methods[] = {
     { "on_suspend", W10mOnSuspend, METH_VARARGS,
       "Sets the callable run when the phone suspends the app; it returns True once the game is saved." },
     { "open_url", W10mOpenUrl, METH_VARARGS, "Opens a URI with the phone's handler for it." },
+    { "inject_touch", W10mInjectTouch, METH_VARARGS,
+      "Testing: a touch as the screen would send it -- phase (0 down, 1 move, 2 up), x, y (0..1)." },
     { "log", W10mLog, METH_VARARGS, "Writes a line to LocalState\\renpy-w10m.log." },
     { nullptr, nullptr, 0, nullptr },
 };

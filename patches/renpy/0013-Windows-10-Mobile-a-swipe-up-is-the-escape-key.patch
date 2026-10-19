@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Tue, 20 Oct 2026 02:17:11 +0400
+Subject: [PATCH] Windows 10 Mobile: a swipe up is the escape key
+
+A phone has no key for the game menu. A stroke north, as long as
+config.gesture_stroke_size (a fifth of the screen's width), now opens it
+as escape does, through config.dispatch_gesture. Only in the game itself:
+in a menu, game_menu closes the menu, which would happen whenever a list
+is scrolled up; the main menu has no game menu.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00w10m.rpy | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/renpy/common/00w10m.rpy b/renpy/common/00w10m.rpy
+index 4437f3173..123ec6691 100644
+--- a/renpy/common/00w10m.rpy
++++ b/renpy/common/00w10m.rpy
+@@ -47,3 +47,20 @@ init -1099 python:
+         # button takes the nearest one within 4% of the screen's height
+         # (3 mm on a 6-inch phone).
+         config.touch_reach = 0.04
++
++        # A swipe up (a stroke north, config.gesture_stroke_size long: a
++        # fifth of the screen's width) is the escape key: the game menu,
++        # which a phone has no key for. Only in the game itself -- in a
++        # menu it would close the menu whenever a list is scrolled up, and
++        # the main menu has no game menu.
++        def _w10m_dispatch_gesture(gesture):
++            if gesture == "n":
++                if main_menu or renpy.context()._menu:
++                    return None
++
++                renpy.queue_event("game_menu")
++                raise renpy.display.core.IgnoreEvent()
++
++            return renpy.display.gesture.dispatch_gesture(gesture)
++
++        config.dispatch_gesture = _w10m_dispatch_gesture

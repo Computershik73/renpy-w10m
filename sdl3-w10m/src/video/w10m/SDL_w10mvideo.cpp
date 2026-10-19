@@ -1095,6 +1095,34 @@ static bool W10M_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *b
     return true;
 }
 
+// Testing from the PC, which can't touch the screen: a touch as the screen
+// would send it, through SDL's touch events (and the mouse events SDL makes
+// of them). phase is 0 down, 1 move, 2 up; x and y are 0..1 of the window.
+// Call it on the main thread, between two pumps of events.
+extern "C" void SDL_W10M_InjectTouch(int phase, float x, float y)
+{
+    if (!g_window || SDL_AddTouch(TOUCH_ID, SDL_TOUCH_DEVICE_DIRECT, "touch") < 0) {
+        return;
+    }
+
+    // Far from the PointerIds of real fingers.
+    const SDL_FingerID finger = 0x7000;
+    x = SDL_clamp(x, 0.0f, 1.0f);
+    y = SDL_clamp(y, 0.0f, 1.0f);
+
+    switch (phase) {
+    case 0:
+        SDL_SendTouch(0, TOUCH_ID, finger, g_window, SDL_EVENT_FINGER_DOWN, x, y, 1.0f);
+        break;
+    case 1:
+        SDL_SendTouchMotion(0, TOUCH_ID, finger, g_window, x, y, 1.0f);
+        break;
+    default:
+        SDL_SendTouch(0, TOUCH_ID, finger, g_window, SDL_EVENT_FINGER_UP, x, y, 1.0f);
+        break;
+    }
+}
+
 extern "C" VideoBootStrap W10M_bootstrap = {
     W10M_DRIVER_NAME, "SDL Windows 10 Mobile video driver",
     W10M_CreateDevice,

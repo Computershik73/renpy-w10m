@@ -59,6 +59,10 @@ void SDL_W10M_FinishSuspend(void);
 // a resume.
 void SDL_W10M_SetSuspendHook(bool (*hook)(void));
 
+// Testing from the PC: a touch as the screen would send it -- phase 0 down,
+// 1 move, 2 up; x and y 0..1 of the window. On the main thread.
+void SDL_W10M_InjectTouch(int phase, float x, float y);
+
 // When the CoreWindow's events were last dispatched (GetTickCount64), for an
 // application that must make sure they keep being dispatched while it is
 // busy: SDL_PumpEvents is the way to do it, on the main function's thread.
