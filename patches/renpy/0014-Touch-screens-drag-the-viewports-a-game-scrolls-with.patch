@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Tue, 20 Oct 2026 02:22:23 +0400
+Subject: [PATCH] Touch screens drag the viewports a game scrolls with the
+ mouse wheel
+
+A game made for a PC scrolls its lists -- Everlasting Summer's settings,
+for one -- with the mouse wheel (mousewheel True), not by dragging, and a
+finger had no way to scroll them. With config.touch_drags_viewports (off
+by default; on for Windows 10 Mobile), such a viewport is draggable on a
+touch screen. A tap is still a tap (viewport_drag_radius), and a bar a
+finger holds keeps its grab.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00w10m.rpy   |  4 ++++
+ renpy/config.py           |  4 ++++
+ renpy/display/viewport.py | 13 ++++++++++++-
+ 3 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/renpy/common/00w10m.rpy b/renpy/common/00w10m.rpy
+index 123ec6691..0363d7bc5 100644
+--- a/renpy/common/00w10m.rpy
++++ b/renpy/common/00w10m.rpy
+@@ -48,6 +48,10 @@ init -1099 python:
+         # (3 mm on a 6-inch phone).
+         config.touch_reach = 0.04
+ 
++        # And lists that scroll with the mouse wheel there -- settings, saves,
++        # history -- scroll with a finger here.
++        config.touch_drags_viewports = True
++
+         # A swipe up (a stroke north, config.gesture_stroke_size long: a
+         # fifth of the screen's width) is the escape key: the game menu,
+         # which a phone has no key for. Only in the game itself -- in a
+diff --git a/renpy/config.py b/renpy/config.py
+index ef5ee2176..95bf19a88 100644
+--- a/renpy/config.py
++++ b/renpy/config.py
+@@ -365,6 +365,10 @@ mouse_hide_time = 30
+ # buttons made for a mouse pointer can be smaller than a fingertip's aim.
+ touch_reach = None
+ 
++# On a touch screen, a viewport that scrolls with the mouse wheel is also
++# draggable, so that a finger can scroll it.
++touch_drags_viewports = False
++
+ # Called when we can't load an image.
+ missing_image_callback = None
+ 
+diff --git a/renpy/display/viewport.py b/renpy/display/viewport.py
+index 9f0bf00c5..b4d32174c 100644
+--- a/renpy/display/viewport.py
++++ b/renpy/display/viewport.py
+@@ -145,12 +145,23 @@ class Viewport(renpy.display.layout.Container):
+             self.draggable = draggable
+         else:
+             self.draggable = renpy.exports.variant(draggable)
++
++        # A touch screen has no mouse wheel: a viewport a game scrolls with
++        # one is dragged with a finger there instead.
++        if (
++            (not self.draggable)
++            and mousewheel
++            and renpy.config.touch_drags_viewports
++            and renpy.exports.variant("touch")
++        ):
++            self.draggable = True
++
+         self.mousewheel = mousewheel
+         self.arrowkeys = arrowkeys
+         self.pagekeys = pagekeys
+ 
+         # Layout participates in the focus system so drags get migrated.
+-        self.focusable = draggable or arrowkeys
++        self.focusable = self.draggable or arrowkeys
+ 
+         self.width = 0
+         self.height = 0
