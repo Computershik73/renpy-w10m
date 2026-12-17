@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 03:02:25 +0400
-Subject: [PATCH 2/4] dynapi: off on Windows 10 Mobile
+Subject: [PATCH 2/5] dynapi: off on Windows 10 Mobile
 
 SDL is linked statically into the app's executable there, and an app
 cannot load a replacement SDL from outside its package anyway.

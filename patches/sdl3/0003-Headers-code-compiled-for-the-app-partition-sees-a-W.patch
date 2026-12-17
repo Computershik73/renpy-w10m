@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 03:05:31 +0400
-Subject: [PATCH 3/4] Headers: code compiled for the app partition sees a Win32
+Subject: [PATCH 3/5] Headers: code compiled for the app partition sees a Win32
  SDL
 
 On Windows 10 Mobile SDL is built as a Win32 platform with w10m back ends

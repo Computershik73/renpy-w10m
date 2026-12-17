@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 03:01:28 +0400
-Subject: [PATCH 1/4] Video: the Windows 10 Mobile driver in the bootstrap list
+Subject: [PATCH 1/5] Video: the Windows 10 Mobile driver in the bootstrap list
 
 The driver itself is renpy-w10m's sdl3-w10m/src/video/w10m: the view's
 CoreWindow, drawn with OpenGL ES through ANGLE for the Windows Store.
