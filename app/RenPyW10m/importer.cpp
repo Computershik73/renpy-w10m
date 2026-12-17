@@ -5,8 +5,9 @@
 // phone without full file system access (interop unlock alone) that is
 // LocalState and nothing else: Documents, Downloads and the SD card refuse
 // the app's Win32 calls. The storage API is let through, though, for a
-// folder the user picks -- so the game is copied with it, file by file, and
-// runs from the copy.
+// folder the user picks -- so the game (its game folder, which is all of it
+// that Ren'Py runs) is copied with it, file by file, and runs from the copy.
+// An error says which step and which file it came from.
 //
 // The picker is started on the view's thread (where Ren'Py calls from); the
 // copy runs on the thread pool, and its progress is read by the launcher
@@ -18,7 +19,9 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.Storage.Pickers.h>
+#include <winrt/Windows.Storage.Streams.h>
 
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -29,6 +32,7 @@ using namespace winrt;
 using namespace winrt::Windows::Foundation;
 using namespace winrt::Windows::Storage;
 using namespace winrt::Windows::Storage::Pickers;
+using namespace winrt::Windows::Storage::Streams;
 
 namespace {
 
@@ -83,8 +87,29 @@ IAsyncAction Collect(StorageFolder folder, std::wstring rel, std::vector<Entry> 
     }
 }
 
+std::string Hex(int32_t code)
+{
+    char rv[16];
+    snprintf(rv, sizeof(rv), "0x%08x", (unsigned)code);
+    return rv;
+}
+
+// The second way to copy a file, for when StorageFile.CopyAsync fails: its
+// bytes, read and written by the app.
+IAsyncAction CopyByStreams(StorageFile src, StorageFolder dir)
+{
+    StorageFile dst = co_await dir.CreateFileAsync(src.Name(), CreationCollisionOption::ReplaceExisting);
+    auto in = co_await src.OpenReadAsync();
+    auto out = co_await dst.OpenAsync(FileAccessMode::ReadWrite);
+    co_await RandomAccessStream::CopyAndCloseAsync(in.GetInputStreamAt(0), out.GetOutputStreamAt(0));
+    in.Close();
+}
+
 fire_and_forget Import()
 {
+    // What the import is doing, for the error it may end with.
+    std::string step = "opening the folder picker";
+
     try {
         FolderPicker picker;
         picker.SuggestedStartLocation(PickerLocationId::Downloads);
@@ -109,7 +134,10 @@ fire_and_forget Import()
 
         // A game's base directory has game\ in it. Picking game\ itself is
         // the likely mistake; its parent cannot be reached from here.
-        if (!(co_await folder.TryGetItemAsync(L"game"))) {
+        step = "looking for the game folder in " + Utf8(name);
+        IStorageItem item = co_await folder.TryGetItemAsync(L"game");
+        StorageFolder game = item ? item.try_as<StorageFolder>() : nullptr;
+        if (!game) {
             SetState("failed", name == L"game" ? "pick the folder that contains game, not game itself"
                                                 : "there is no game folder in " + Utf8(name));
             co_return;
@@ -117,11 +145,16 @@ fire_and_forget Import()
 
         co_await resume_background();
 
+        // Only game\: it is all of a game Ren'Py runs (the engine is the
+        // app's own), and a PC release has an engine, a Python and more
+        // beside it -- hundreds of megabytes, and paths too long to copy.
+        step = "listing the files of " + Utf8(name) + "\\game";
         SetState("listing");
         std::vector<Entry> entries;
-        co_await Collect(folder, L"", entries);
-        Log("copying " + std::to_string(entries.size()) + " files of " + Utf8(name));
+        co_await Collect(game, L"game", entries);
+        Log("copying " + std::to_string(entries.size()) + " files of " + Utf8(name) + "\\game");
 
+        step = "making LocalState\\games\\" + Utf8(name);
         StorageFolder games =
             co_await ApplicationData::Current().LocalFolder().CreateFolderAsync(L"games", CreationCollisionOption::OpenIfExists);
         StorageFolder root = co_await games.CreateFolderAsync(name, CreationCollisionOption::OpenIfExists);
@@ -133,8 +166,10 @@ fire_and_forget Import()
         SetState("copying");
         std::wstring current_dir = L"\x1";
         StorageFolder target{ nullptr };
+        int second_way = 0;
         for (auto const &e : entries) {
             if (e.dir != current_dir) {
+                step = "making the folder " + Utf8(e.dir);
                 target = root;
                 size_t start = 0;
                 while (start < e.dir.size()) {
@@ -149,19 +184,35 @@ fire_and_forget Import()
                 current_dir = e.dir;
             }
 
-            co_await e.file.CopyAsync(target, e.file.Name(), NameCollisionOption::ReplaceExisting);
+            step = "copying " + Utf8(e.dir) + "\\" + Utf8(e.file.Name());
+            bool copied = false;
+            try {
+                co_await e.file.CopyAsync(target, e.file.Name(), NameCollisionOption::ReplaceExisting);
+                copied = true;
+            } catch (hresult_error const &first) {
+                Log(step + ": " + Utf8(first.message()) + " (" + Hex(first.code()) + "); copying its bytes instead");
+            }
+            if (!copied) {
+                co_await CopyByStreams(e.file, target);
+                second_way++;
+            }
 
             std::lock_guard<std::mutex> lock(g_lock);
             g_status.done += 1;
         }
 
-        Log("done: " + Utf8(name));
+        Log("done: " + Utf8(name) + (second_way ? ", " + std::to_string(second_way) + " files copied the second way" : ""));
         SetState("done");
     } catch (hresult_error const &e) {
-        Log("failed: " + Utf8(e.message()));
-        SetState("failed", Utf8(e.message()));
+        std::string error = step + ": " + Utf8(e.message()) + " (" + Hex(e.code()) + ")";
+        Log("failed, " + error);
+        SetState("failed", error);
+    } catch (std::exception const &e) {
+        Log("failed, " + step + ": " + e.what());
+        SetState("failed", step + ": " + e.what());
     } catch (...) {
-        SetState("failed", "unexpected error");
+        Log("failed, " + step);
+        SetState("failed", step + ": unexpected error");
     }
 }
 

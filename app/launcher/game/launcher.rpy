@@ -60,6 +60,7 @@ init -10 python:
         return rv
 
     def w10m_refresh():
+        store.w10m_notice = ""
         store.w10m_games = w10m_find_games()
         renpy.restart_interaction()
 
@@ -69,6 +70,7 @@ init -10 python:
 
     def w10m_import():
         import _renpy_w10m
+        store.w10m_notice = ""
         _renpy_w10m.import_game()
         renpy.restart_interaction()
 
@@ -97,6 +99,42 @@ init -10 python:
             return "Import failed: " + s["error"]
         return ""
 
+    # Removing: only a game in LocalState\games, the app's own copy (one that
+    # was imported or came with the package) -- not one the launcher found
+    # in Documents or on the SD card, which is the player's own files. Its
+    # saves (LocalState\saves) are kept, for when it comes back.
+
+    def w10m_removable(path):
+        own = os.path.normcase(os.path.normpath(w10m_roots()[0]))
+        return os.path.normcase(os.path.dirname(os.path.normpath(path))) == own
+
+    def w10m_remove(name, path):
+        import shutil
+        import _renpy_w10m
+
+        if not w10m_removable(path):
+            return
+
+        _renpy_w10m.log("launcher: removing " + path)
+        shutil.rmtree(path, ignore_errors=True)
+
+        if os.path.exists(path):
+            _renpy_w10m.log("launcher: some of " + path + " is left")
+            store.w10m_notice = "Some of {} could not be removed.".format(name)
+        else:
+            store.w10m_notice = "{} is removed.".format(name)
+
+        # A game that came with the package would be copied in again at the
+        # next start, unless its name is in games\.removed.
+        folder = os.path.basename(path)
+        install = os.environ.get("RENPY_W10M_INSTALL", "")
+        if install and os.path.isdir(os.path.join(install, "games", folder)):
+            with open(os.path.join(w10m_roots()[0], ".removed"), "a", encoding="utf-8") as f:
+                f.write(folder + "\n")
+
+        store.w10m_games = w10m_find_games()
+        renpy.restart_interaction()
+
     def w10m_test_start():
         """
         Testing: RENPY_W10M_TEST_START (a directory under LocalState\\games)
@@ -116,6 +154,7 @@ init -10 python:
 
 default w10m_games = w10m_find_games()
 default w10m_last_import = "idle"
+default w10m_notice = ""
 
 style w10m_text is default:
     color "#ffffff"
@@ -135,6 +174,19 @@ style w10m_tool is default:
     background Solid("#2c3a5e")
     hover_background Solid("#41558a")
     padding (32, 14)
+
+style w10m_remove is default:
+    background Solid("#4a2a36")
+    hover_background Solid("#74394a")
+    padding (28, 0)
+    yfill True
+
+style w10m_dialog is default:
+    background Solid("#26314f")
+    padding (48, 36)
+    xalign 0.5
+    yalign 0.5
+    xmaximum 1000
 
 screen w10m_launcher():
     add Solid("#1b2337")
@@ -172,13 +224,35 @@ screen w10m_launcher():
                 spacing 6
 
                 for name, path in w10m_games:
-                    button:
-                        style "w10m_button"
-                        action Function(w10m_start, path)
 
-                        vbox:
-                            text name style "w10m_text" substitute False
-                            text path style "w10m_small" substitute False
+                    # The row is the game's button; Remove sits over its
+                    # right end, as tall as the row (fit_first).
+                    fixed:
+                        fit_first True
+
+                        button:
+                            style "w10m_button"
+                            right_padding (200 if w10m_removable(path) else 36)
+                            action Function(w10m_start, path)
+
+                            vbox:
+                                text name style "w10m_text" substitute False
+                                text path style "w10m_small" substitute False
+
+                        if w10m_removable(path):
+                            textbutton "Remove":
+                                style "w10m_remove"
+                                text_style "w10m_small"
+                                text_color "#f0c8d0"
+                                text_yalign 0.5
+                                xalign 1.0
+                                action Show("w10m_confirm_remove", name=name, path=path)
+
+                if w10m_notice:
+                    text w10m_notice:
+                        style "w10m_small"
+                        substitute False
+                        xpos 36
 
                 if w10m_import_text(w10m_status):
                     text w10m_import_text(w10m_status):
@@ -214,6 +288,46 @@ screen w10m_launcher():
                 style "w10m_tool"
                 text_style "w10m_text"
                 action Quit(confirm=False)
+
+screen w10m_confirm_remove(name, path):
+    modal True
+    zorder 200
+
+    add Solid("#000000b0")
+
+    # The phone's back button is Cancel here.
+    key "K_AC_BACK" action Hide("w10m_confirm_remove")
+
+    frame:
+        style "w10m_dialog"
+
+        vbox:
+            spacing 28
+
+            text ("Remove " + name + " from the phone?"):
+                style "w10m_text"
+                substitute False
+                text_align 0.5
+                xalign 0.5
+
+            text "Its saves are kept, and come back if the game is imported again.":
+                style "w10m_small"
+                text_align 0.5
+                xalign 0.5
+
+            hbox:
+                xalign 0.5
+                spacing 40
+
+                textbutton "Remove":
+                    style "w10m_tool"
+                    text_style "w10m_text"
+                    action [ Hide("w10m_confirm_remove"), Function(w10m_remove, name, path) ]
+
+                textbutton "Cancel":
+                    style "w10m_tool"
+                    text_style "w10m_text"
+                    action Hide("w10m_confirm_remove")
 
 # The main menu is the launcher. (A game made from Ren'Py's template shows its
 # main_menu screen through the GUI's layout; this one has no template.)

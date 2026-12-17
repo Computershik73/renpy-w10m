@@ -308,10 +308,19 @@ def main():
     sync(os.path.join(INSTALL, "renpy", "common"), common)
     os.environ["RENPY_W10M_COMMON"] = common
 
+    # The games that come with the package, but those the player removed in
+    # the launcher (LocalState\games\.removed, a name a line).
     bundled = os.path.join(INSTALL, "games")
+    try:
+        with open(os.path.join(LOCAL, "games", ".removed"), encoding="utf-8") as f:
+            removed = {l.strip() for l in f if l.strip()}
+    except OSError:
+        removed = set()
+
     if os.path.isdir(bundled):
         for name in os.listdir(bundled):
-            sync(os.path.join(bundled, name), os.path.join(LOCAL, "games", name))
+            if name not in removed:
+                sync(os.path.join(bundled, name), os.path.join(LOCAL, "games", name))
 
     launcher = os.path.join(LOCAL, "launcher")
     sync(os.path.join(INSTALL, "launcher"), launcher)
