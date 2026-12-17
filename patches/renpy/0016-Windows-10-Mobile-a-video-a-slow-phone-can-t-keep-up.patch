@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 14:41:59 +0400
+Subject: [PATCH] Windows 10 Mobile: a video a slow phone can't keep up with is
+ decoded with less work
+
+On a Lumia with four Cortex-A7 cores, Umineko's 720p VP9 opening stuttered:
+frames were decoded late and dropped. Frames a little late (under a
+second -- seconds late is a pause or a suspension, not the CPU) are now
+counted, and eight of them cut the decoder's work a step: first no loop
+filter (with FFmpeg's VP9 now honouring skip_loop_filter, patches/ffmpeg
+0003), then no non-reference frames. The step is kept for the run, so the
+next video starts there; a phone that keeps up never takes one. Logged
+when it happens.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/ffmedia.c | 64 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 64 insertions(+)
+
+diff --git a/src/ffmedia.c b/src/ffmedia.c
+index 9920409a6..a8900347e 100644
+--- a/src/ffmedia.c
++++ b/src/ffmedia.c
+@@ -303,6 +303,12 @@ typedef struct MediaState {
+ 	/* Are frame drops allowed? */
+ 	int frame_drops;
+ 
++#ifdef __RENPY_W10M__
++	/* Video frames decoded a little too late, since the decoder last had
++	 * its work cut (see w10m_video_late). */
++	int w10m_late;
++#endif
++
+ 	/* The time the pause happened, or 0 if we're not paused. */
+ 	double pause_time;
+ 
+@@ -681,6 +687,52 @@ static void check_surface_queue(MediaState *ms) {
+ /* Find decoder context ******************************************************/
+ 
+ 
++#ifdef __RENPY_W10M__
++/*
++ * Windows 10 Mobile: a phone whose CPU can't decode a video in time gets it
++ * decoded with less work -- a little worse to look at, without the stutter.
++ * A phone that keeps up never gets here. The level is kept for the rest of
++ * the run, so the next video starts where this one ended up.
++ *
++ *   0  as encoded
++ *   1  no loop filter (deblocking), the costliest part of decoding VP9 and
++ *      H.264: blockier in fast motion
++ *   2  also no frames that no other frame refers to: fewer frames
++ */
++static int w10m_video_effort = 0;
++
++static void w10m_apply_effort(AVCodecContext *ctx) {
++	if (!ctx) {
++		return;
++	}
++
++	ctx->skip_loop_filter = w10m_video_effort >= 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
++	ctx->skip_frame = w10m_video_effort >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
++}
++
++/*
++ * Called for a frame decoded `late` seconds after its time. Only a little
++ * late counts: seconds late is a pause or a suspended app, not a slow CPU.
++ * Eight such frames (a quarter second of 30 fps video) cut the work a step.
++ * The decoder threads take the new settings with the next packet.
++ */
++static void w10m_video_late(MediaState *ms, double late) {
++	if (late <= 0.0 || late >= 1.0 || w10m_video_effort >= 2) {
++		return;
++	}
++
++	if (++ms->w10m_late < 8) {
++		return;
++	}
++
++	ms->w10m_late = 0;
++	w10m_video_effort += 1;
++	w10m_apply_effort(ms->video_context);
++
++	SDL_Log("video: decoding falls behind; less work from now on (level %d)", w10m_video_effort);
++}
++#endif
++
+ static AVCodecContext *find_context(AVFormatContext *ctx, int index) {
+ 
+     AVDictionary *opts = NULL;
+@@ -1005,6 +1057,10 @@ static SurfaceQueueEntry *decode_video_frame(MediaState *ms) {
+ 	// If we're behind on decoding the frame, drop it.
+ 	if (ms->video_pts_offset && (ms->video_pts_offset + pts < ms->video_read_time)) {
+ 
++#ifdef __RENPY_W10M__
++		w10m_video_late(ms, ms->video_read_time - (ms->video_pts_offset + pts));
++#endif
++
+ 		// If we're 5s behind, give up on video for the time being, so we don't
+ 		// blow out memory.
+ 		if (ms->video_pts_offset + pts < ms->video_read_time - 5.0) {
+@@ -1556,6 +1612,10 @@ static int decode_thread(void *arg) {
+ 	ms->video_context = find_context(ctx, ms->video_stream);
+ 	ms->audio_context = find_context(ctx, ms->audio_stream);
+ 
++#ifdef __RENPY_W10M__
++	w10m_apply_effort(ms->video_context);
++#endif
++
+ 	ms->swr = swr_alloc();
+ 	if (ms->swr == NULL) {
+ 		goto finish;
+@@ -1754,6 +1814,10 @@ static int decode_sync_start(void *arg) {
+ 	ms->video_context = find_context(ctx, ms->video_stream);
+ 	ms->audio_context = find_context(ctx, ms->audio_stream);
+ 
++#ifdef __RENPY_W10M__
++	w10m_apply_effort(ms->video_context);
++#endif
++
+ 	ms->swr = swr_alloc();
+ 	if (ms->swr == NULL) {
+ 		media_read_sync_finish(ms);

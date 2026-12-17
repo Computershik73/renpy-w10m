@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 14:40:59 +0400
+Subject: [PATCH 3/3] VP9: skip the loop filter when asked to
+ (skip_loop_filter)
+
+VP8 and H.264 leave out the deblocking filter when the caller sets
+skip_loop_filter to AVDISCARD_ALL; VP9 ignored it. It is the costliest
+part of decoding VP9, and a phone too slow for a 720p video keeps up
+without it, with a blockier picture (and blockier references) until the
+next keyframe.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libavcodec/vp9.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/libavcodec/vp9.c b/libavcodec/vp9.c
+index fd0bab14a239e8160348779af3cceeabde708884..bdd95fe23307f37ea8ec454906734acb6bf2aec7 100644
+--- a/libavcodec/vp9.c
++++ b/libavcodec/vp9.c
+@@ -1364,8 +1364,10 @@ static int decode_tiles(AVCodecContext *avctx,
+                        8 * s->cols * bytesperpixel >> s->ss_h);
+             }
+ 
+-            // loopfilter one row
+-            if (s->s.h.filter.level) {
++            // loopfilter one row, unless the caller has asked to skip it (as
++            // VP8 and H.264 do): a slow CPU then keeps up, with the blockier
++            // picture -- and references -- of an unfiltered frame.
++            if (s->s.h.filter.level && avctx->skip_loop_filter < AVDISCARD_ALL) {
+                 yoff2 = yoff;
+                 uvoff2 = uvoff;
+                 lflvl_ptr = s->lflvl;
+@@ -1480,7 +1482,7 @@ int loopfilter_proc(AVCodecContext *avctx)
+     for (i = 0; i < s->sb_rows; i++) {
+         vp9_await_tile_progress(s, i, s->s.h.tiling.tile_cols);
+ 
+-        if (s->s.h.filter.level) {
++        if (s->s.h.filter.level && avctx->skip_loop_filter < AVDISCARD_ALL) {
+             yoff = (ls_y * 64)*i;
+             uvoff =  (ls_uv * 64 >> s->ss_v)*i;
+             lflvl_ptr = s->lflvl+s->sb_cols*i;

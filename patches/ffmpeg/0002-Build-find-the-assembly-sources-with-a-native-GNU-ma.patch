@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
 Date: Sun, 18 Oct 2026 03:52:05 +0400
-Subject: [PATCH 2/2] Build: find the assembly sources with a native GNU make
+Subject: [PATCH 2/3] Build: find the assembly sources with a native GNU make
  on Windows
 
 Such a make folds the case of file names: libavcodec/arm/foo_neon.o then
