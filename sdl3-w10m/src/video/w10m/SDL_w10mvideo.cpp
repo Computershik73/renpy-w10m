@@ -441,9 +441,10 @@ void OnPointer(PointerEventArgs const &args, SDL_EventType kind)
 
     switch (kind) {
     case SDL_EVENT_FINGER_DOWN: {
-        // The first few, so a log shows that touch arrives at all.
+        // Every touch, 300 a run at most: a log then shows where the player
+        // tapped, and whether the app still took touches when it seemed hung.
         static int logged = 0;
-        if (logged < 5) {
+        if (logged < 300) {
             logged++;
             SDL_Log("w10m: touch down at %.3f, %.3f", x, y);
         }

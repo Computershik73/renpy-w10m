@@ -276,6 +276,86 @@ def start_screenshots():
     log(f"screenshots every {interval} s")
 
 
+def start_watchdog():
+    """
+    A hang that leaves the window answering -- Ren'Py waiting for something
+    that never comes -- shows in no log. So every 5 s Ren'Py's main thread
+    is looked at, and when its Python stack has stood still for 10 s, the
+    stack goes to renpy-w10m.log, with the statement being run, when the
+    last frame was drawn and whether a timeout is pending: once per
+    standstill, 40 a run at most. (Reading a line of dialogue is a
+    standstill too.)
+    """
+
+    import threading
+    import traceback
+
+    main_id = threading.main_thread().ident
+
+    def describe():
+        import renpy
+
+        rv = [ ]
+
+        try:
+            node = renpy.game.script.namemap.get(renpy.game.context().current)
+            if node is not None:
+                rv.append(f"statement {node.filename}:{node.linenumber}")
+        except Exception:
+            pass
+
+        try:
+            i = renpy.display.interface
+            if i is not None:
+                now = renpy.display.core.get_time()
+                timeout = f"in {i.timeout_time - now:.1f} s" if i.timeout_time else "none"
+                rv.append(f"last frame {now - i.frame_time:.1f} s ago, timeout {timeout}")
+        except Exception:
+            pass
+
+        try:
+            usage, limit = _renpy_w10m.memory()
+            cache = renpy.display.im.cache
+            rv.append(f"memory {usage >> 20} MB of {limit >> 20} MB; image cache {cache.get_total_size() * 4 >> 20} MB "
+                      f"of {cache.cache_limit * 4 >> 20} MB")
+        except Exception:
+            pass
+
+        return rv
+
+    def loop():
+        last = None
+        still = 0
+        logged = 0
+
+        while logged < 40:
+            time.sleep(5)
+
+            frame = sys._current_frames().get(main_id)
+            if frame is None:
+                continue
+
+            stack = traceback.extract_stack(frame)[-14:]
+            del frame
+
+            sig = tuple((f.filename, f.lineno) for f in stack)
+            if sig == last:
+                still += 1
+            else:
+                last = sig
+                still = 0
+
+            if still == 2:
+                logged += 1
+                log("main thread still for 10 s, at:")
+                for f in stack:
+                    log(f"    {f.filename}:{f.lineno} {f.name}")
+                for line in describe():
+                    log("    " + line)
+
+    threading.Thread(target=loop, daemon=True, name="w10m-watchdog").start()
+
+
 def main():
     log("starting, package", VERSION)
 
@@ -295,6 +375,7 @@ def main():
             log(f"env {name}={value}")
 
     start_screenshots()
+    start_watchdog()
 
     try:
         import site  # noqa: F401

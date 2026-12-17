@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 13:20:57 +0400
+Subject: [PATCH] Windows 10 Mobile: the image cache fits the phone's memory
+
+config.image_cache_size_mb is 400 by default, a PC's size. A phone with
+1 GB of memory allows an app 390 MB, of which Ren'Py and a game already
+take 150-250 MB; over the limit the app is ended or its allocations fail.
+The cache is now a sixth of the phone's limit for the app (65 MB at 390,
+341 at 2048), at least 48 MB; a game that sets it still decides.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00w10m.rpy | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/renpy/common/00w10m.rpy b/renpy/common/00w10m.rpy
+index 0363d7bc5..8648bd670 100644
+--- a/renpy/common/00w10m.rpy
++++ b/renpy/common/00w10m.rpy
+@@ -52,6 +52,17 @@ init -1099 python:
+         # history -- scroll with a finger here.
+         config.touch_drags_viewports = True
+ 
++        # The image cache is 400 MB by default, a PC's size. A phone allows an
++        # app 390 MB (1 GB of memory) to 2 GB, of which Ren'Py and a game take
++        # 150-250 MB before any image: over its limit, the app is ended, or
++        # its allocations fail. A sixth of the limit, then (65 MB on 1 GB,
++        # 340 MB on 3 GB); a game that sets the size itself still does.
++        import _renpy_w10m
++
++        _w10m_limit = _renpy_w10m.memory()[1] >> 20
++        if _w10m_limit:
++            config.image_cache_size_mb = max(48, min(config.image_cache_size_mb, _w10m_limit // 6))
++
+         # A swipe up (a stroke north, config.gesture_stroke_size long: a
+         # fifth of the screen's width) is the escape key: the game menu,
+         # which a phone has no key for. Only in the game itself -- in a

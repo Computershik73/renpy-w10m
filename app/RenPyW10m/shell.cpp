@@ -211,6 +211,17 @@ PyObject *W10mOnSuspend(PyObject *, PyObject *args)
     Py_RETURN_NONE;
 }
 
+PyObject *W10mMemory(PyObject *, PyObject *)
+{
+    unsigned long long usage = 0, limit = 0;
+    try {
+        usage = winrt::Windows::System::MemoryManager::AppMemoryUsage();
+        limit = winrt::Windows::System::MemoryManager::AppMemoryUsageLimit();
+    } catch (winrt::hresult_error const &) {
+    }
+    return Py_BuildValue("(KK)", usage, limit);
+}
+
 PyObject *W10mInjectTouch(PyObject *, PyObject *args)
 {
     int phase;
@@ -269,6 +280,8 @@ PyMethodDef g_methods[] = {
     { "on_suspend", W10mOnSuspend, METH_VARARGS,
       "Sets the callable run when the phone suspends the app; it returns True once the game is saved." },
     { "open_url", W10mOpenUrl, METH_VARARGS, "Opens a URI with the phone's handler for it." },
+    { "memory", W10mMemory, METH_NOARGS,
+      "(usage, limit): the app's memory and what the phone allows it, in bytes; (0, 0) if unknown." },
     { "inject_touch", W10mInjectTouch, METH_VARARGS,
       "Testing: a touch as the screen would send it -- phase (0 down, 1 move, 2 up), x, y (0..1)." },
     { "log", W10mLog, METH_VARARGS, "Writes a line to LocalState\\renpy-w10m.log." },
@@ -385,7 +398,8 @@ void SampleMainThread(uint64_t stalled)
 
 void Heartbeat()
 {
-    int samples = 0;
+    int samples = 0;       // in this run, 120 at most
+    int this_stall = 0;    // in the stall going on
     uint64_t last_sample = 0;
 
     while (g_heartbeat) {
@@ -398,10 +412,19 @@ void Heartbeat()
             }
         }
 
-        // A second without events is a stall worth knowing the place of;
-        // a dozen samples a run at most, half a second apart.
-        if (SDL_W10M_LastPumpTicks() && stalled > 1000 && samples < 12 && now - last_sample >= 500) {
+        if (stalled <= 1000) {
+            this_stall = 0;
+            continue;
+        }
+
+        // A second without events is a stall worth knowing the place of:
+        // three samples half a second apart, then one every 10 s for as long
+        // as it lasts -- every stall, not just the first ones of a run, which
+        // a slow start used up.
+        uint64_t gap = this_stall < 3 ? 500 : 10000;
+        if (SDL_W10M_LastPumpTicks() && samples < 120 && now - last_sample >= gap) {
             samples++;
+            this_stall++;
             last_sample = now;
             SampleMainThread(stalled);
         }
