@@ -135,6 +135,13 @@ init -10 python:
         store.w10m_games = w10m_find_games()
         renpy.restart_interaction()
 
+    # The port's channel, from the launcher's header.
+    W10M_CHANNEL = "https://t.me/cmplog"
+
+    def w10m_open_channel():
+        import _renpy_w10m
+        _renpy_w10m.open_url(W10M_CHANNEL)
+
     def w10m_test_start():
         """
         Testing: RENPY_W10M_TEST_START (a directory under LocalState\\games)
@@ -208,10 +215,27 @@ screen w10m_launcher():
             background Solid("#2c3a5e")
             padding (36, 16)
 
-            hbox:
-                spacing 20
-                text "Ren'Py" style "w10m_text" size 40 bold True
-                text "Windows 10 Mobile · [renpy.version_only]" style "w10m_small" yalign 0.8
+            fixed:
+                xfill True
+                ysize 56
+
+                hbox:
+                    spacing 20
+                    yalign 0.5
+                    text "Ren'Py" style "w10m_text" size 40 bold True
+                    text "Windows 10 Mobile · [renpy.version_only]" style "w10m_small" yalign 0.8
+
+                # The port's author and channel; a tap opens the channel.
+                textbutton "Port by Computershik · t.me/cmplog":
+                    xalign 1.0
+                    yalign 0.5
+                    padding (16, 8)
+                    background None
+                    hover_background Solid("#41558a")
+                    text_style "w10m_small"
+                    text_color "#c9d4f0"
+                    text_hover_color "#ffffff"
+                    action Function(w10m_open_channel)
 
         viewport:
             draggable True

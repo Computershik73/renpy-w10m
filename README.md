@@ -3,6 +3,8 @@
 **Ren'Py** for **Windows 10 Mobile**: the visual novel engine (8.99.99 from Ren'Py's master,
 on SDL3 and Python 3.12) in a UWP app for ARM32 phones running 1703 (15063) or later.
 
+Port by **Computershik** — news and builds in the Telegram channel [t.me/cmplog](https://t.me/cmplog).
+
 One app holds the engine, a launcher that lists the games on the phone, and two bundled games:
 The Question and the Ren'Py Tutorial. Tapping a game restarts Ren'Py in the same process with
 that game. Quitting the game brings you back to the launcher.
