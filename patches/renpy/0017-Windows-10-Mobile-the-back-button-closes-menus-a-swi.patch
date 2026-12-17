@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 14:47:11 +0400
+Subject: [PATCH] Windows 10 Mobile: the back button closes menus; a swipe down
+ from the top too
+
+The back button did nothing in a menu: it ran Return() and dropped the
+value that would have ended the interaction. In a menu, or on a page of
+the main menu, it is now escape (game_menu), which the game's screens
+answer -- Umineko's system menu returns, Ren'Py's own returns to the game.
+At the main menu itself, or the app's launcher, it still leaves.
+
+A swipe down from the top of the screen -- the backend sends it as the AC
+Home key -- closes a menu as escape does, and does nothing in the game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00w10m.rpy | 28 ++++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/renpy/common/00w10m.rpy b/renpy/common/00w10m.rpy
+index 8648bd670..fb5207a89 100644
+--- a/renpy/common/00w10m.rpy
++++ b/renpy/common/00w10m.rpy
+@@ -28,19 +28,39 @@ init -1099 python:
+ 
+     if renpy.uwp:
+ 
++        def _w10m_at_main_menu():
++            """
++            The main menu itself, not one of its pages: its screen, the app's
++            launcher, or a main menu that is no screen with no page open.
++            """
++
++            if not main_menu:
++                return False
++
++            return bool(renpy.get_screen("main_menu") or renpy.get_screen("w10m_launcher") or not renpy.get_screen("menu"))
++
+         def _w10m_back():
+-            if main_menu:
++            if _w10m_at_main_menu():
+                 renpy.quit()
+-            elif renpy.context()._menu:
+-                renpy.run(Return())
++            elif main_menu or renpy.context()._menu:
++                # A menu, or a page of the main menu: back as escape is, which
++                # the game's screens answer (Ren'Py's own: to the game).
++                renpy.queue_event("game_menu")
+             else:
+                 renpy.rollback()
+ 
++        def _w10m_close():
++            """A swipe down from the top (the backend's AC Home): a menu closes; nothing else."""
++
++            if (main_menu or renpy.context()._menu) and not _w10m_at_main_menu():
++                renpy.queue_event("game_menu")
++
+         if "K_AC_BACK" in config.keymap["rollback"]:
+             config.keymap["rollback"].remove("K_AC_BACK")
+ 
+         config.keymap["w10m_back"] = [ "K_AC_BACK" ]
+-        config.underlay.append(renpy.Keymap(w10m_back=_w10m_back))
++        config.keymap["w10m_close"] = [ "K_AC_HOME" ]
++        config.underlay.append(renpy.Keymap(w10m_back=_w10m_back, w10m_close=_w10m_close))
+ 
+         # Games made for a PC have buttons sized for a mouse pointer: some
+         # are 3 mm across on a phone's screen. A touch that misses every

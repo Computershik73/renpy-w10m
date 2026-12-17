@@ -380,6 +380,59 @@ void OnCharacter(CharacterReceivedEventArgs const &args)
 // of the first one (SDL_HINT_TOUCH_MOUSE_EVENTS); a mouse is a mouse.
 const SDL_TouchID TOUCH_ID = 1;
 
+// A swipe down from the top of the screen -- a finger put down in the top
+// sixth and lifted a quarter of the screen lower, mostly straight down,
+// within a second -- is the AC Home key, which Ren'Py takes for "close the
+// menu" (renpy/common/00w10m.rpy). It is made here, not as a Ren'Py gesture,
+// because games replace Ren'Py's gesture recognizer and ignore swipes in
+// menus (Umineko does), which is where this one is wanted. The touches
+// themselves go on to the game as they are. (From the very edge, the phone
+// opens its action centre instead.)
+struct {
+    SDL_FingerID finger = 0;
+    float x = 0.0f, y = 0.0f;
+    Uint64 start = 0;
+} g_top_swipe;
+
+void TopSwipe(SDL_EventType kind, SDL_FingerID finger, float x, float y)
+{
+    switch (kind) {
+    case SDL_EVENT_FINGER_DOWN:
+        if (y < 1.0f / 6.0f) {
+            g_top_swipe.finger = finger;
+            g_top_swipe.x = x;
+            g_top_swipe.y = y;
+            g_top_swipe.start = SDL_GetTicks();
+        } else if (finger == g_top_swipe.finger) {
+            g_top_swipe.finger = 0;
+        }
+        break;
+    case SDL_EVENT_FINGER_UP:
+        if (finger == g_top_swipe.finger) {
+            g_top_swipe.finger = 0;
+            float dy = y - g_top_swipe.y;
+            float dx = SDL_fabsf(x - g_top_swipe.x);
+            if (dy >= 0.25f && dy >= 2.0f * dx && SDL_GetTicks() - g_top_swipe.start <= 1000) {
+                static int logged = 0;
+                if (logged < 20) {
+                    logged++;
+                    SDL_Log("w10m: swipe down from the top: AC Home");
+                }
+                SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_AC_HOME, true);
+                SDL_SendKeyboardKey(0, SDL_GLOBAL_KEYBOARD_ID, 0, SDL_SCANCODE_AC_HOME, false);
+            }
+        }
+        break;
+    case SDL_EVENT_FINGER_CANCELED:
+        if (finger == g_top_swipe.finger) {
+            g_top_swipe.finger = 0;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 void OnPointer(PointerEventArgs const &args, SDL_EventType kind)
 {
     if (!g_window) {
@@ -438,6 +491,8 @@ void OnPointer(PointerEventArgs const &args, SDL_EventType kind)
     } catch (hresult_error const &) {
     }
     SDL_FingerID finger = (SDL_FingerID)pt.PointerId() + 1;
+
+    TopSwipe(kind, finger, x, y);
 
     switch (kind) {
     case SDL_EVENT_FINGER_DOWN: {
